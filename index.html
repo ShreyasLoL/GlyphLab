@@ -582,7 +582,17 @@
             <section class="panel-group">
               <div class="panel-header">
                 <span class="panel-title">Glyphs</span>
-                <span id="render-time" class="panel-metric">4 ms</span>
+                <div class="panel-header-actions">
+                  <span id="render-time" class="panel-metric">4 ms</span>
+                  <button
+                    id="reset-glyphs-btn"
+                    class="text-btn"
+                    type="button"
+                    title="Reset glyph ramp, columns &amp; aspect"
+                  >
+                    Reset
+                  </button>
+                </div>
               </div>
 
               <div class="control-block">
@@ -643,6 +653,14 @@
             <section class="panel-group">
               <div class="panel-header">
                 <span class="panel-title">Tone &amp; face clarity</span>
+                <button
+                  id="reset-tone-btn"
+                  class="text-btn"
+                  type="button"
+                  title="Reset dithering, detail, Sobel &amp; tone"
+                >
+                  Reset
+                </button>
               </div>
 
               <div class="control-block">
@@ -732,6 +750,14 @@
             <section class="panel-group">
               <div class="panel-header">
                 <span class="panel-title">Color &amp; typography</span>
+                <button
+                  id="reset-color-btn"
+                  class="text-btn"
+                  type="button"
+                  title="Reset theme, font size &amp; line height"
+                >
+                  Reset
+                </button>
               </div>
 
               <div id="theme-swatches" class="theme-grid" role="radiogroup" aria-label="Color theme"></div>
