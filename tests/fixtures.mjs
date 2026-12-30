@@ -5,8 +5,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import zlib from "node:zlib";
-import { CHARSETS, DEFAULT_SETTINGS, PRESETS } from "../src/presets.js";
+import { CHARSETS, COLOR_THEMES, DEFAULT_SETTINGS, PRESETS } from "../src/presets.js";
 import { generateAsciiFrame } from "../src/engine.js";
+import { sanitizeSettings } from "../src/storage.js";
 import {
   frameToAnsi,
   frameToBashCommand,
@@ -142,7 +143,7 @@ console.log("\n[1] Synthetic Edge-Case Fixtures");
 
 await test("1x1 single pixel image (all modes)", () => {
   const src1x1 = makeSrc(1, 1, () => [200, 120, 60, 255]);
-  for (const charsetId of ["classic", "smooth", "halfblock", "braille", "custom"]) {
+  for (const charsetId of ["classic", "smooth", "full95", "shape95", "unicodeMax", "halfblock", "braille", "custom"]) {
     const frame = generateAsciiFrame(src1x1, makeSettings({ charsetId, columns: 40 }));
     assertValidFrameStructure(frame, `1x1:${charsetId}`);
   }
@@ -173,7 +174,7 @@ await test("Ultra-wide 20:1 panorama (2000x100) and ultra-tall 1:5 screenshot (2
   const pano = makeSrc(2000, 100, (x, y, w) => [Math.round((x / w) * 255), 140, 200, 255]);
   const tall = makeSrc(200, 1000, (x, y, _w, h) => [80, Math.round((y / h) * 255), 220, 255]);
 
-  for (const charsetId of ["smooth", "halfblock", "braille"]) {
+  for (const charsetId of ["smooth", "full95", "shape95", "unicodeMax", "halfblock", "braille"]) {
     const fPano = generateAsciiFrame(pano, makeSettings({ charsetId, columns: 240 }));
     assertValidFrameStructure(fPano, `pano:${charsetId}`);
     assert.ok(fPano.rows >= 1 && fPano.rows <= 40, `pano rows finite & reasonable, got ${fPano.rows}`);
@@ -199,8 +200,8 @@ await test("Transparent PNG alpha cutout (half a=0, half opaque) on Dark TrueCol
     { name: "editorial-paper-invert", themeId: "paper", invert: true },
   ];
 
-  // ASCII classic & smooth
-  for (const charsetId of ["classic", "smooth"]) {
+  // ASCII classic, smooth, full95, shape95, unicodeMax
+  for (const charsetId of ["classic", "smooth", "full95", "shape95", "unicodeMax"]) {
     for (const combo of combos) {
       const f = generateAsciiFrame(
         cutout,
@@ -387,10 +388,134 @@ await test("Fast preview overrideColumns option & curated presets", () => {
   assert.equal(fPreview.cols, 140, "overrideColumns=140 must produce 140 columns");
 
   assert.ok(CHARSETS.braille && CHARSETS.braille.isBraille, "CHARSETS.braille must exist with isBraille=true");
+  assert.ok(CHARSETS.full95, "CHARSETS.full95 must exist");
+  assert.ok(CHARSETS.shape95 && CHARSETS.shape95.isShapeMatch, "CHARSETS.shape95 must exist with isShapeMatch=true");
+  assert.ok(CHARSETS.unicodeMax, "CHARSETS.unicodeMax must exist");
   const presetIds = new Set(PRESETS.map((p) => p.id));
   assert.ok(presetIds.has("terminal-uhd"), "PRESETS must include terminal-uhd");
   assert.ok(presetIds.has("braille-hd"), "PRESETS must include braille-hd");
+  assert.ok(presetIds.has("shape-95"), "PRESETS must include shape-95");
   assert.ok("edgeStrength" in DEFAULT_SETTINGS, "DEFAULT_SETTINGS must include edgeStrength");
+
+  for (const id of ["full95", "shape95", "unicodeMax"]) {
+    const clean = sanitizeSettings({ charsetId: id }, DEFAULT_SETTINGS);
+    assert.equal(clean.charsetId, id, `sanitizeSettings must preserve charsetId="${id}"`);
+  }
+});
+
+await test("full95: exact 95 unique printable ASCII chars (32..126) & works across all themes", () => {
+  const chars = Array.from(CHARSETS.full95.chars);
+  assert.equal(chars.length, 95, `full95 must have exact 95 chars, got ${chars.length}`);
+  const unique = new Set(chars);
+  assert.equal(unique.size, 95, `full95 must have 95 unique chars, got ${unique.size}`);
+
+  const codes = new Set(chars.map((c) => c.charCodeAt(0)));
+  for (let code = 32; code <= 126; code++) {
+    assert.ok(codes.has(code), `full95 missing printable ASCII char code ${code} (${String.fromCharCode(code)})`);
+  }
+
+  // Full 0..255 horizontal ramp to ensure wide dynamic coverage across all themes
+  const rampSrc = makeSrc(256, 32, (x) => [x, x, x, 255]);
+  for (const themeId of Object.keys(COLOR_THEMES)) {
+    const frame = generateAsciiFrame(
+      rampSrc,
+      makeSettings({
+        charsetId: "full95",
+        themeId,
+        columns: 120,
+        ditherMode: "none",
+        blackFloor: 0,
+        contrast: 0,
+      })
+    );
+    assertValidFrameStructure(frame, `full95:${themeId}`);
+    for (const ch of frame.chars) {
+      const code = ch.charCodeAt(0);
+      assert.ok(code >= 32 && code <= 126, `full95:${themeId} emitted non-printable-ASCII char code ${code}`);
+    }
+    assert.ok(new Set(frame.chars).size >= 60, `full95:${themeId} should span >=60 unique chars on full ramp`);
+  }
+});
+
+await test("shape95 (2x3 sub-cell): pure 7-bit ASCII (32..126), shape contract, all themes, extreme ratios", () => {
+  const fShape = generateAsciiFrame(
+    testCard,
+    makeSettings({
+      charsetId: "shape95",
+      columns: 124,
+      ditherMode: "none",
+      edgeStrength: 24,
+      detailBoost: 36,
+    })
+  );
+  assertValidFrameStructure(fShape, "shape95:testCard");
+  assert.equal(fShape.isShapeMatch, true, "shape95 must set isShapeMatch=true");
+  assert.equal(fShape.isHalfBlock, false, "shape95 must set isHalfBlock=false");
+  assert.equal(fShape.isBraille, false, "shape95 must set isBraille=false");
+
+  for (const ch of fShape.chars) {
+    assert.equal(ch.length, 1, `shape95 char must be single UTF-16 code unit, got "${ch}"`);
+    const code = ch.charCodeAt(0);
+    assert.ok(code >= 32 && code <= 126, `shape95 emitted non-7-bit-ASCII code ${code}`);
+  }
+  assert.ok(new Set(fShape.chars).size >= 15, `shape95 should match diverse ASCII shapes, got ${new Set(fShape.chars).size}`);
+
+  // All themes
+  for (const themeId of Object.keys(COLOR_THEMES)) {
+    const fTheme = generateAsciiFrame(testCard, makeSettings({ charsetId: "shape95", themeId, columns: 80 }));
+    assertValidFrameStructure(fTheme, `shape95:${themeId}`);
+    for (const ch of fTheme.chars) {
+      const code = ch.charCodeAt(0);
+      assert.ok(code >= 32 && code <= 126, `shape95:${themeId} char out of 32..126: ${code}`);
+    }
+  }
+
+  // Pure black -> all spaces, pure white -> heavy non-space ink on dark theme
+  const blackSrc = makeSrc(64, 64, () => [0, 0, 0, 255]);
+  const whiteSrc = makeSrc(64, 64, () => [255, 255, 255, 255]);
+  const fBlack = generateAsciiFrame(blackSrc, makeSettings({ charsetId: "shape95", themeId: "truecolor", columns: 40 }));
+  const fWhite = generateAsciiFrame(whiteSrc, makeSettings({ charsetId: "shape95", themeId: "truecolor", columns: 40 }));
+  assert.ok(fBlack.chars.every((c) => c === " "), "shape95 pure black on dark theme must be all spaces");
+  assert.ok(fWhite.chars.every((c) => c !== " "), "shape95 pure white on dark theme must be non-space");
+});
+
+await test("unicodeMax: >130 unique single-width glyphs reaching solid block density", () => {
+  const chars = Array.from(CHARSETS.unicodeMax.chars);
+  const unique = new Set(chars);
+  assert.ok(unique.size > 130, `unicodeMax must contain >130 unique glyphs, got ${unique.size}`);
+  assert.equal(chars.length, unique.size, "unicodeMax ramp must not contain duplicate characters");
+  assert.equal(chars[0], " ", "unicodeMax must start with space (0% density)");
+  assert.equal(chars[chars.length - 1], "█", "unicodeMax must end with solid full block █ (100% density)");
+
+  // Ensure no astral/emoji characters (all BMP single-width glyphs)
+  for (const ch of chars) {
+    assert.equal(ch.length, 1, `unicodeMax glyph "${ch}" must be single BMP code unit (no surrogate pairs/emoji)`);
+    const cp = ch.codePointAt(0);
+    assert.ok(cp >= 0x20 && cp <= 0xffff, `unicodeMax glyph out of BMP range: U+${cp.toString(16)}`);
+  }
+
+  // Sweep a 0..255 full-range luminance gradient at 200 cols with no dither/blackFloor/contrast
+  const gradSrc = makeSrc(400, 40, (x, _y, w) => {
+    const v = Math.round((x / (w - 1)) * 255);
+    return [v, v, v, 255];
+  });
+  const fGrad = generateAsciiFrame(
+    gradSrc,
+    makeSettings({
+      charsetId: "unicodeMax",
+      themeId: "truecolor",
+      columns: 200,
+      ditherMode: "none",
+      blackFloor: 0,
+      contrast: 0,
+      detailBoost: 0,
+    })
+  );
+  assertValidFrameStructure(fGrad, "unicodeMax:gradient");
+  const used = new Set(fGrad.chars);
+  assert.ok(used.size > 130, `unicodeMax gradient should span >130 unique glyphs, got ${used.size}`);
+  assert.ok(used.has(" "), "unicodeMax gradient should reach 0% space");
+  assert.ok(used.has("█"), "unicodeMax gradient should reach 100% solid block █");
 });
 
 // ============================================================================
@@ -436,6 +561,15 @@ await test("frameToSvg: valid XML/SVG, viewBox, escaping <>&\", non-empty tspan/
   const rectCount = (svgHalf.match(/<rect\b/g) || []).length;
   assert.ok(rectCount > 10, `Half-Block SVG should emit multiple <rect> cells, got ${rectCount}`);
 
+  // Full ASCII 95, Shape-Matched 95, and Max Unicode SVGs (contain < > & " XML chars!)
+  for (const charsetId of ["full95", "shape95", "unicodeMax"]) {
+    const s = makeSettings({ charsetId, columns: 64, ditherMode: "none" });
+    const f = generateAsciiFrame(testCard, s);
+    const svg = frameToSvg(f, s, { transparentBg: false, padding: 20, title: `SVG ${charsetId}` });
+    assertValidSvg(svg, `svg:${charsetId}`);
+    assert.ok(svg.includes("<tspan"), `${charsetId} SVG must contain <tspan> elements`);
+  }
+
   // Also ensure frameToHtml & frameToPlainText work on Braille and Half-Block
   const htmlBraille = frameToHtml(fBraille, brailleSettings, "Braille");
   assert.ok(htmlBraille.includes("<!doctype html>"));
@@ -446,6 +580,9 @@ await test("frameToSvg: valid XML/SVG, viewBox, escaping <>&\", non-empty tspan/
 await test("frameToBashCommand: single-line command, zero unescaped newlines, valid gzip+base64 round-trip", async () => {
   for (const [label, patch] of [
     ["ascii", { charsetId: "classic", columns: 64 }],
+    ["full95", { charsetId: "full95", columns: 64 }],
+    ["shape95", { charsetId: "shape95", columns: 64 }],
+    ["unicodeMax", { charsetId: "unicodeMax", columns: 64 }],
     ["braille", { charsetId: "braille", columns: 64 }],
     ["uhd-halfblock", { charsetId: "halfblock", columns: 240 }],
   ]) {
@@ -513,6 +650,9 @@ await test("UHD ANSI color-merge optimization significantly reduces byte length 
 await test("frameToPowerShellCommand live execution in BOTH PowerShell 7 (pwsh) and Windows PowerShell 5.1 (powershell)", async () => {
   const cases = [
     { name: "ASCII-64", src: testCard, patch: { charsetId: "classic", columns: 64 } },
+    { name: "Full95-64", src: testCard, patch: { charsetId: "full95", columns: 64 } },
+    { name: "Shape95-64", src: testCard, patch: { charsetId: "shape95", columns: 64 } },
+    { name: "UnicodeMax-64", src: testCard, patch: { charsetId: "unicodeMax", columns: 64 } },
     { name: "Braille-80", src: testCard, patch: { charsetId: "braille", columns: 80 } },
     { name: "HalfBlock-UHD-240", src: testCard, patch: { charsetId: "halfblock", columns: 240 } },
     {

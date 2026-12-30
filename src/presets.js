@@ -1,11 +1,42 @@
 // Character ramps, color themes, and curated studio presets for GlyphLab
 
+// All 95 printable 7-bit ASCII characters (char codes 32..126 inclusive),
+// pre-ordered light-to-dark as a Node/fallback ramp and optically calibrated at runtime.
+export const ASCII_95_CHARS =
+  " .`',-_:;~^\"!|i/\\()[]{}<>+=?17lI*tfjrcvu" +
+  "nxzseaoLJCTVY2345690ykhbdpqSFZPUKXgAEG" +
+  "OQDHwmRN%&8$#BWM@";
+
+// Universally single-width monospace Unicode glyphs (JetBrains Mono / Consolas / Windows Terminal safe)
+// spanning shades, blocks, geometric symbols, and box-drawing.
+const UNICODE_MAX_EXTRA =
+  "·°◦•─│╭╮╰╯╱╲┌┐└┘├┤┬┴┼╳±×÷▫○□═║╔╗╚╝╠╣╦╩╬░▪●◐◑◒◓◔◕▒▀▄▌▐▚▞■▛▜▙▟▓█";
+
 export const CHARSETS = {
   smooth: {
     id: "smooth",
     name: "Studio Smooth",
     hint: "68-step ramp for silky gradients & skin tones",
     chars: " .'`^\",:;Il!i~+_-?][}{1)(|/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$",
+  },
+  full95: {
+    id: "full95",
+    name: "Full ASCII (All 95 chars)",
+    hint: "All 95 printable 7-bit ASCII characters optically calibrated",
+    chars: ASCII_95_CHARS,
+  },
+  shape95: {
+    id: "shape95",
+    name: "Shape-Matched 95",
+    hint: "2×3 sub-cell glyph geometry matching across all 95 ASCII chars",
+    chars: ASCII_95_CHARS,
+    isShapeMatch: true,
+  },
+  unicodeMax: {
+    id: "unicodeMax",
+    name: "Max Unicode (157 chars · 0–100%)",
+    hint: "All 95 ASCII + 62 single-width monospace Unicode shades, blocks & box glyphs",
+    chars: ASCII_95_CHARS + UNICODE_MAX_EXTRA,
   },
   portrait: {
     id: "portrait",
@@ -202,6 +233,28 @@ export const PRESETS = [
       detailBoost: 34,
       edgeStrength: 0,
       contrast: 16,
+      brightness: 2,
+      gamma: 1.0,
+      saturation: 114,
+      blackFloor: 3,
+      invert: false,
+      themeId: "truecolor",
+      fontSize: 9.5,
+      lineHeight: 1.02,
+    },
+  },
+  {
+    id: "shape-95",
+    name: "Shape-Matched 95",
+    meta: "124 cols · 2×3 pure ASCII",
+    patch: {
+      columns: 124,
+      charsetId: "shape95",
+      ditherMode: "atkinson",
+      ditherStrength: 42,
+      detailBoost: 34,
+      edgeStrength: 18,
+      contrast: 14,
       brightness: 2,
       gamma: 1.0,
       saturation: 114,

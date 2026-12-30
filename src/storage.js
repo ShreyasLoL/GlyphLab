@@ -2,20 +2,12 @@
 // Strictly validates every restored value against safe bounds so corrupt or
 // legacy localStorage entries never throw or break rendering.
 
+import { CHARSETS } from "./presets.js";
+
 const WORKSPACE_KEY = "glyphlab.workspace.v1";
 const CUSTOM_PRESETS_KEY = "glyphlab.customPresets.v1";
 
-const VALID_CHARSETS = new Set([
-  "smooth",
-  "portrait",
-  "classic",
-  "blocks",
-  "halfblock",
-  "braille",
-  "geometric",
-  "binary",
-  "custom",
-]);
+const VALID_CHARSETS = new Set(Object.keys(CHARSETS));
 
 const VALID_DITHERS = new Set(["none", "atkinson", "floyd", "bayer"]);
 
@@ -233,6 +225,12 @@ function buildPresetMeta(settings) {
       ? "Braille 2×4"
       : settings.charsetId === "smooth"
       ? "Smooth"
+      : settings.charsetId === "full95"
+      ? "Full 95"
+      : settings.charsetId === "shape95"
+      ? "Shape 95"
+      : settings.charsetId === "unicodeMax"
+      ? "Max Unicode"
       : settings.charsetId === "portrait"
       ? "Portrait"
       : settings.charsetId === "blocks"
