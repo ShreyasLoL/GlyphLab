@@ -234,28 +234,113 @@ function setSourceMedia(source, name, shouldFit = true) {
   if (shouldFit) fitViewport();
 }
 
-function loadImageFile(file) {
-  if (!file || !file.type.startsWith("image/")) {
-    showToast("Unsupported file — drop a PNG, JPG, WebP, or GIF");
+let heicDecoderPromise = null;
+
+function isHeicByNameOrType(file) {
+  const type = (file.type || "").toLowerCase();
+  const name = (file.name || "").toLowerCase();
+  return (
+    type === "image/heic" ||
+    type === "image/heif" ||
+    type === "image/heic-sequence" ||
+    type === "image/heif-sequence" ||
+    /\.(heic|heif)$/i.test(name)
+  );
+}
+
+async function hasHeicMagicBytes(file) {
+  try {
+    const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    if (head.length < 12) return false;
+    const ftyp = String.fromCharCode(head[4], head[5], head[6], head[7]);
+    if (ftyp !== "ftyp") return false;
+    const brand = String.fromCharCode(head[8], head[9], head[10], head[11]).toLowerCase();
+    return ["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1"].includes(brand);
+  } catch {
+    return false;
+  }
+}
+
+function decodeBlobToImage(blob) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = (err) => {
+      URL.revokeObjectURL(url);
+      reject(err);
+    };
+    img.src = url;
+  });
+}
+
+async function loadHeicDecoder() {
+  if (!heicDecoderPromise) {
+    heicDecoderPromise = import("https://cdn.jsdelivr.net/npm/heic-to@1/+esm").catch((err) => {
+      heicDecoderPromise = null;
+      throw err;
+    });
+  }
+  return heicDecoderPromise;
+}
+
+async function loadImageFile(file) {
+  if (!file) return;
+  const heicDetected = isHeicByNameOrType(file) || (await hasHeicMagicBytes(file));
+  const isStandardImage = (file.type || "").startsWith("image/");
+
+  if (!isStandardImage && !heicDetected) {
+    showToast("Unsupported file — drop PNG, JPG, WebP, GIF, or HEIC");
     return;
   }
 
-  const reader = new FileReader();
-  reader.onload = () => {
-    const img = new Image();
-    img.onload = () => {
-      state.sourceId = null;
-      for (const node of el.sampleGrid.querySelectorAll(".sample-card")) {
-        node.classList.remove("is-active");
-      }
-      const cleanName = (file.name || "Pasted image").replace(/\.[^.]+$/, "");
-      setSourceMedia(img, cleanName, true);
-      showToast(`Loaded "${cleanName}"`);
-    };
-    img.onerror = () => showToast("Could not decode image");
-    img.src = reader.result;
+  const cleanName = (file.name || "Pasted image").replace(/\.[^.]+$/, "");
+
+  const applyDecodedImage = (img) => {
+    state.sourceId = null;
+    for (const node of el.sampleGrid.querySelectorAll(".sample-card")) {
+      node.classList.remove("is-active");
+    }
+    setSourceMedia(img, cleanName, true);
+    showToast(`Loaded "${cleanName}"`);
   };
-  reader.readAsDataURL(file);
+
+  if (heicDetected) {
+    // Try native browser HEIC decode first (e.g. Safari on macOS/iOS)
+    try {
+      const nativeImg = await decodeBlobToImage(file);
+      applyDecodedImage(nativeImg);
+      return;
+    } catch {
+      // Fall through to client-side libheif WASM decoder (Chrome/Edge/Firefox)
+    }
+
+    showToast("Decoding HEIC image…", 10000);
+    try {
+      const { heicTo } = await loadHeicDecoder();
+      const converted = await heicTo({
+        blob: file,
+        type: "image/jpeg",
+        quality: 0.94,
+      });
+      const decodedImg = await decodeBlobToImage(converted);
+      applyDecodedImage(decodedImg);
+    } catch (err) {
+      console.error("HEIC decode failed:", err);
+      showToast("Could not decode HEIC file");
+    }
+    return;
+  }
+
+  try {
+    const img = await decodeBlobToImage(file);
+    applyDecodedImage(img);
+  } catch {
+    showToast("Could not decode image");
+  }
 }
 
 /* ==================== Presets & Themes ==================== */
@@ -981,9 +1066,9 @@ function bindFileAndPaste() {
     const items = e.clipboardData?.items;
     if (!items) return;
     for (const item of items) {
-      if (item.type.startsWith("image/")) {
+      if (item.kind === "file") {
         const file = item.getAsFile();
-        if (file) {
+        if (file && ((file.type || "").startsWith("image/") || isHeicByNameOrType(file))) {
           e.preventDefault();
           loadImageFile(file);
           return;
@@ -1045,7 +1130,7 @@ function isTypingTarget(target) {
 
 /* ==================== Toast & Utilities ==================== */
 
-function showToast(message) {
+function showToast(message, durationMs = 2000) {
   el.toastRegion.innerHTML = "";
   const node = document.createElement("div");
   node.className = "toast";
@@ -1056,7 +1141,7 @@ function showToast(message) {
   setTimeout(() => {
     node.classList.remove("is-shown");
     setTimeout(() => node.remove(), 260);
-  }, 2000);
+  }, durationMs);
 }
 
 function slugify(str) {
