@@ -19,10 +19,14 @@ import {
   triggerDownload,
 } from "./exporters.js";
 
+const isWindowsPlatform =
+  typeof navigator !== "undefined" &&
+  (/Win/i.test(navigator.platform || "") || /Windows/i.test(navigator.userAgent || ""));
+
 const state = {
   settings: { ...DEFAULT_SETTINGS },
   viewMode: "studio", // "studio" | "terminal"
-  terminalShell: "bash", // "bash" | "ps" | "plain"
+  terminalShell: isWindowsPlatform ? "ps" : "bash", // auto-detect OS shell
   pngScale: 2,
   sourceName: "Studio Portrait",
   sourceId: "portrait",
@@ -141,6 +145,9 @@ function init() {
     setRailCollapsed("left", true);
     setRailCollapsed("right", true);
   }
+
+  // Sync initial shell selector highlight to detected OS (PowerShell on Windows, Bash/Zsh on macOS/Linux)
+  syncTerminalShellUI();
 
   // Load default Portrait Pro preset + Studio Portrait sample
   applyPreset("portrait-pro", false);
@@ -392,13 +399,26 @@ function drawAlignedOriginalCanvas(layout, bgColor) {
   ctx.restore();
 }
 
+function syncTerminalShellUI() {
+  for (const b of el.terminalShellSeg.querySelectorAll(".mini-seg-btn")) {
+    b.classList.toggle("is-active", b.dataset.shell === state.terminalShell);
+  }
+  const label =
+    state.terminalShell === "ps"
+      ? "PowerShell"
+      : state.terminalShell === "plain"
+      ? "plain text"
+      : "Bash/Zsh";
+  el.copyTerminalBtn.title = `Copy single-line TrueColor ${label} command`;
+}
+
 function updateTerminalCommandPreview() {
   if (!state.frame) return;
   const slug = slugify(state.sourceName);
   if (state.terminalShell === "bash") {
-    el.terminalCmdPreview.textContent = `printf '%b\\n' '\\033[38;2;...m'  # ${state.frame.cols}×${state.frame.rows} TrueColor (${slug})`;
+    el.terminalCmdPreview.textContent = `echo 'H4sI...' | base64 -d | gunzip  # ${state.frame.cols}×${state.frame.rows} TrueColor (${slug})`;
   } else if (state.terminalShell === "ps") {
-    el.terminalCmdPreview.textContent = `$e=[char]27; @" ... "@  # PowerShell TrueColor (${state.frame.cols}×${state.frame.rows})`;
+    el.terminalCmdPreview.textContent = `[Console]::OutputEncoding=...FromBase64String('H4sI...')  # PowerShell 1-liner (${state.frame.cols}×${state.frame.rows})`;
   } else {
     el.terminalCmdPreview.textContent = `cat ${slug}.txt  # Plain UTF-8 (${state.frame.cols}×${state.frame.rows})`;
   }
@@ -551,9 +571,7 @@ function bindControls() {
   for (const btn of el.terminalShellSeg.querySelectorAll(".mini-seg-btn")) {
     btn.addEventListener("click", () => {
       state.terminalShell = btn.dataset.shell;
-      for (const b of el.terminalShellSeg.querySelectorAll(".mini-seg-btn")) {
-        b.classList.toggle("is-active", b === btn);
-      }
+      syncTerminalShellUI();
       updateTerminalCommandPreview();
     });
   }
@@ -605,15 +623,15 @@ function bindControls() {
 
   el.exportBashBtn.addEventListener("click", async () => {
     if (!state.frame) return;
-    await writeClipboard(frameToBashCommand(state.frame));
-    showToast("Copied Bash / Zsh TrueColor command");
+    await writeClipboard(await frameToBashCommand(state.frame));
+    showToast("Copied Bash / Zsh 1-line TrueColor command");
     closeExportPopover();
   });
 
   el.exportPsBtn.addEventListener("click", async () => {
     if (!state.frame) return;
-    await writeClipboard(frameToPowerShellCommand(state.frame));
-    showToast("Copied PowerShell TrueColor command");
+    await writeClipboard(await frameToPowerShellCommand(state.frame));
+    showToast("Copied PowerShell 1-line TrueColor command");
     closeExportPopover();
   });
 
@@ -722,14 +740,14 @@ async function copyTerminalSnippet(btn) {
   let text = "";
   let msg = "";
   if (state.terminalShell === "ps") {
-    text = frameToPowerShellCommand(state.frame);
-    msg = "Copied PowerShell TrueColor command — paste into Windows Terminal";
+    text = await frameToPowerShellCommand(state.frame);
+    msg = "Copied PowerShell 1-line TrueColor command — paste & press Enter";
   } else if (state.terminalShell === "plain") {
     text = frameToPlainText(state.frame);
     msg = "Copied plain ASCII text";
   } else {
-    text = frameToBashCommand(state.frame);
-    msg = "Copied Bash / Zsh TrueColor command — paste right into terminal";
+    text = await frameToBashCommand(state.frame);
+    msg = "Copied Bash / Zsh 1-line TrueColor command — paste & press Enter";
   }
   await writeClipboard(text);
   flashCopiedButton(btn, "Copied");
