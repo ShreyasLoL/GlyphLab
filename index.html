@@ -137,7 +137,8 @@
                   <div class="mini-seg" id="png-scale-seg">
                     <button type="button" class="mini-seg-btn" data-scale="1">1x</button>
                     <button type="button" class="mini-seg-btn is-active" data-scale="2">2x</button>
-                    <button type="button" class="mini-seg-btn" data-scale="3">3x</button>
+                    <button type="button" class="mini-seg-btn" data-scale="4">4x</button>
+                    <button type="button" class="mini-seg-btn" data-scale="6">6x</button>
                   </div>
                 </div>
                 <label class="popover-check">
@@ -400,7 +401,14 @@
                   <label class="control-label" for="ctrl-columns">Columns</label>
                   <span id="val-columns" class="slider-value">112</span>
                 </div>
-                <input id="ctrl-columns" type="range" min="32" max="220" step="2" value="112" />
+                <input id="ctrl-columns" type="range" min="32" max="480" step="2" value="112" />
+                <div class="quick-pills" id="columns-quick-pills" aria-label="Quick resolution">
+                  <button type="button" class="quick-pill" data-cols="80">80</button>
+                  <button type="button" class="quick-pill" data-cols="140">140</button>
+                  <button type="button" class="quick-pill" data-cols="240">240</button>
+                  <button type="button" class="quick-pill" data-cols="360">360</button>
+                  <button type="button" class="quick-pill" data-cols="480">480 HD</button>
+                </div>
               </div>
 
               <div class="slider-row" data-key="aspectRatio" data-default="0.59">
@@ -517,7 +525,7 @@
                   <label class="control-label" for="ctrl-fontSize">Font size</label>
                   <span id="val-fontSize" class="slider-value">10.0 px</span>
                 </div>
-                <input id="ctrl-fontSize" type="range" min="6" max="18" step="0.5" value="10" />
+                <input id="ctrl-fontSize" type="range" min="4" max="24" step="0.5" value="10" />
               </div>
 
               <div class="slider-row" data-key="lineHeight" data-default="1.02">

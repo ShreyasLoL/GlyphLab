@@ -100,6 +100,7 @@ const el = {
   hudZoomReset: document.getElementById("hud-zoom-reset"),
   hudFitBtn: document.getElementById("hud-fit-btn"),
   renderTime: document.getElementById("render-time"),
+  columnsQuickPills: document.getElementById("columns-quick-pills"),
   charsetSelect: document.getElementById("charset-select"),
   customCharsWrap: document.getElementById("custom-chars-wrap"),
   customCharsInput: document.getElementById("custom-chars-input"),
@@ -213,7 +214,7 @@ function loadSample(sampleId, shouldFit = false) {
 function setSourceMedia(source, name, shouldFit = true) {
   state.sourceCanvas = source;
   state.sourceName = name;
-  state.sourcePixels = extractSourcePixels(source, 960);
+  state.sourcePixels = extractSourcePixels(source, 2048);
 
   // Update left rail thumbnail
   const tCtx = el.sourceThumb.getContext("2d");
@@ -456,7 +457,19 @@ function renderNow() {
   el.renderTime.textContent = `${elapsed} ms`;
 
   updateTerminalCommandPreview();
+  updatePngDimensionHint();
   updateCompareClip();
+}
+
+function updatePngDimensionHint() {
+  if (!state.artLayout) return;
+  const maxDim = 12000;
+  const rawW = state.artLayout.cssW + 8; // export padding delta
+  const rawH = state.artLayout.cssH + 8 + (el.exportFrameChk.checked ? 62 : 0);
+  const effScale = Math.min(state.pngScale, maxDim / Math.max(1, rawW, rawH));
+  const outW = Math.round(rawW * effScale);
+  const outH = Math.round(rawH * effScale);
+  el.pngSizeHint.textContent = `${outW.toLocaleString()} × ${outH.toLocaleString()} px`;
 }
 
 function drawAlignedOriginalCanvas(layout, bgColor) {
@@ -527,6 +540,10 @@ function syncControlsFromState() {
     updateSliderFill(input);
   }
 
+  for (const pill of el.columnsQuickPills.querySelectorAll(".quick-pill")) {
+    pill.classList.toggle("is-active", parseInt(pill.dataset.cols, 10) === Math.round(s.columns));
+  }
+
   for (const btn of el.ditherModeSeg.querySelectorAll(".seg-cell")) {
     btn.classList.toggle("is-active", btn.dataset.dither === s.ditherMode);
   }
@@ -591,6 +608,19 @@ function bindControls() {
     });
   }
 
+  // Quick column resolution pills (80 / 140 / 240 / 360 / 480 HD)
+  for (const pill of el.columnsQuickPills.querySelectorAll(".quick-pill")) {
+    pill.addEventListener("click", () => {
+      const cols = parseInt(pill.dataset.cols, 10);
+      state.settings.columns = cols;
+      state.activePresetId = null;
+      syncControlsFromState();
+      updateActivePresetHighlight();
+      renderNow();
+      fitViewport();
+    });
+  }
+
   // Sliders (live 60fps updates + double-click to reset single parameter)
   for (const key of Object.keys(SLIDER_SPECS)) {
     const input = document.getElementById(`ctrl-${key}`);
@@ -603,6 +633,11 @@ function bindControls() {
       state.activePresetId = null;
       out.textContent = SLIDER_SPECS[key].format(val);
       updateSliderFill(input);
+      if (key === "columns") {
+        for (const pill of el.columnsQuickPills.querySelectorAll(".quick-pill")) {
+          pill.classList.toggle("is-active", parseInt(pill.dataset.cols, 10) === Math.round(val));
+        }
+      }
       updateActivePresetHighlight();
       scheduleRender();
     });
@@ -687,9 +722,11 @@ function bindControls() {
       for (const b of el.pngScaleSeg.querySelectorAll(".mini-seg-btn")) {
         b.classList.toggle("is-active", b === btn);
       }
-      el.pngSizeHint.textContent = `${state.pngScale}x Hi-DPI`;
+      updatePngDimensionHint();
     });
   }
+
+  el.exportFrameChk.addEventListener("change", updatePngDimensionHint);
 
   el.exportPngBtn.addEventListener("click", async () => {
     if (!state.frame) return;
@@ -870,7 +907,7 @@ function fitViewport() {
   const availW = Math.max(120, rect.width - padX * 2);
   const availH = Math.max(120, rect.height - padY * 2);
 
-  state.zoom = Math.min(1.35, Math.max(0.2, Math.min(availW / boardW, availH / boardH)));
+  state.zoom = Math.min(1.35, Math.max(0.06, Math.min(availW / boardW, availH / boardH)));
   state.panX = (rect.width - boardW * state.zoom) / 2;
   state.panY = (rect.height - boardH * state.zoom) / 2 - 14;
   applyStageTransform();
@@ -882,7 +919,7 @@ function zoomAroundPoint(factor, clientX, clientY) {
   const py = (clientY ?? rect.top + rect.height / 2) - rect.top;
 
   const prevZoom = state.zoom;
-  const nextZoom = Math.min(4.0, Math.max(0.18, prevZoom * factor));
+  const nextZoom = Math.min(6.0, Math.max(0.06, prevZoom * factor));
   const ratio = nextZoom / prevZoom;
 
   state.panX = px - (px - state.panX) * ratio;

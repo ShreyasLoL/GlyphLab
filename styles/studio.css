@@ -1064,6 +1064,43 @@ select {
   box-shadow: 0 0 0 1px var(--border-strong);
 }
 
+/* Quick Resolution Pills */
+.quick-pills {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
+  margin-top: 2px;
+}
+
+.quick-pill {
+  height: 22px;
+  padding: 0 3px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-well);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-ui) var(--ease-out),
+    border-color var(--dur-ui) var(--ease-out),
+    color var(--dur-ui) var(--ease-out),
+    transform var(--dur-press) var(--ease-out);
+}
+
+.quick-pill:active {
+  transform: scale(0.96);
+}
+
+.quick-pill.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--ink-primary);
+}
+
 /* Precision Range Sliders */
 .slider-row {
   display: flex;
@@ -1420,8 +1457,10 @@ input[type="range"]::-moz-range-thumb {
   }
 
   .seg-cell:hover:not(.is-active),
-  .mini-seg-btn:hover:not(.is-active) {
+  .mini-seg-btn:hover:not(.is-active),
+  .quick-pill:hover:not(.is-active) {
     color: var(--ink-primary);
+    border-color: var(--border-strong);
   }
 }
 

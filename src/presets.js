@@ -139,6 +139,27 @@ export const DEFAULT_SETTINGS = {
 
 export const PRESETS = [
   {
+    id: "ultra-hd",
+    name: "Ultra HD Poster",
+    meta: "320 cols · Photographic detail",
+    patch: {
+      columns: 320,
+      charsetId: "smooth",
+      ditherMode: "atkinson",
+      ditherStrength: 45,
+      detailBoost: 42,
+      contrast: 14,
+      brightness: 2,
+      gamma: 1.0,
+      saturation: 114,
+      blackFloor: 3,
+      invert: false,
+      themeId: "truecolor",
+      fontSize: 7.5,
+      lineHeight: 1.0,
+    },
+  },
+  {
     id: "portrait-pro",
     name: "Portrait Pro",
     meta: "Atkinson · Crisp faces",

@@ -98,7 +98,7 @@ export function rgbToHex(r, g, b) {
  * Extracts raw RGBA ImageData from any HTMLImageElement / HTMLCanvasElement,
  * capped cleanly at maxDim to keep box-averaging fast and memory-light.
  */
-export function extractSourcePixels(source, maxDim = 960) {
+export function extractSourcePixels(source, maxDim = 2048) {
   const natW = source.naturalWidth || source.videoWidth || source.width;
   const natH = source.naturalHeight || source.videoHeight || source.height;
   const scale = Math.min(1, maxDim / Math.max(natW, natH));
@@ -388,7 +388,7 @@ export function resolveThemeColors(settings) {
 export function generateAsciiFrame(src, settings) {
   const charsetDef = CHARSETS[settings.charsetId] || CHARSETS.smooth;
   const isHalfBlock = Boolean(charsetDef.isHalfBlock);
-  const cols = Math.max(20, Math.min(260, Math.round(settings.columns)));
+  const cols = Math.max(20, Math.min(480, Math.round(settings.columns)));
   const imgAspect = src.naturalHeight / src.naturalWidth;
   const rows = Math.max(10, Math.round(cols * imgAspect * settings.aspectRatio));
 
@@ -575,13 +575,17 @@ export function renderFrameToCanvas(canvas, frame, settings, options = {}) {
   const cssW = artW + padX * 2;
   const cssH = artH + padY * 2 + chromeH + footerH;
 
-  canvas.width = Math.max(1, Math.round(cssW * scale));
-  canvas.height = Math.max(1, Math.round(cssH * scale));
+  // Safely clamp backing store within browser 2D canvas hardware limit (12,000px = 12K)
+  const MAX_BACKING = 12000;
+  const effectiveScale = Math.min(scale, MAX_BACKING / Math.max(1, cssW, cssH));
+
+  canvas.width = Math.max(1, Math.round(cssW * effectiveScale));
+  canvas.height = Math.max(1, Math.round(cssH * effectiveScale));
   canvas.style.width = `${cssW}px`;
   canvas.style.height = `${cssH}px`;
 
   ctx.save();
-  ctx.scale(scale, scale);
+  ctx.scale(effectiveScale, effectiveScale);
 
   // Background
   if (terminalChrome) {
@@ -703,7 +707,18 @@ export function renderFrameToCanvas(canvas, frame, settings, options = {}) {
 
   ctx.restore();
 
-  return { cssW, cssH, artW, artH, padX, padY, chromeH };
+  return {
+    cssW,
+    cssH,
+    artW,
+    artH,
+    padX,
+    padY,
+    chromeH,
+    pixelW: canvas.width,
+    pixelH: canvas.height,
+    effectiveScale,
+  };
 }
 
 function drawRoundedRect(ctx, x, y, w, h, r) {
