@@ -682,7 +682,108 @@ async function main() {
     });
 
     // ------------------------------------------------------------------------
-    // TEST 8: Zero Console Errors & Zero Uncaught Exceptions
+    // TEST 8: Right Inspector per-section Reset buttons (Glyphs / Tone / Color)
+    // ------------------------------------------------------------------------
+    await test("Right Inspector per-section Reset buttons reset only their own section cleanly", async () => {
+      // Configure distinct non-default values across all 3 sections
+      await client.eval(`(() => {
+        document.querySelector('button[data-view="studio"]').click();
+        document.querySelector('button[data-cols="1000"]').click();
+        const contrast = document.getElementById("ctrl-contrast");
+        contrast.value = "50";
+        contrast.dispatchEvent(new Event("input", { bubbles: true }));
+        contrast.dispatchEvent(new Event("change", { bubbles: true }));
+        const amberBtn = document.querySelector('#theme-swatches [data-theme-id="amber"]');
+        if (amberBtn) amberBtn.click();
+      })()`);
+      await sleep(750);
+      await client.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+
+      // Verify layout alignment of all 3 per-section Reset buttons & #render-time
+      const headerLayout = await client.eval(`(() => {
+        const rect = (el) => {
+          const r = el.getBoundingClientRect();
+          return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+        };
+        const rt = rect(document.getElementById("render-time"));
+        const rg = rect(document.getElementById("reset-glyphs-btn"));
+        const rto = rect(document.getElementById("reset-tone-btn"));
+        const rc = rect(document.getElementById("reset-color-btn"));
+        return {
+          rt,
+          rg,
+          rto,
+          rc,
+          cols: Number(document.getElementById("ctrl-columns").value),
+          contrast: Number(document.getElementById("ctrl-contrast").value),
+          activeTheme: document.querySelector("#theme-swatches .theme-chip.is-active")?.dataset.themeId,
+        };
+      })()`);
+
+      assert.equal(headerLayout.cols, 1000, `Expected columns=1000 before reset, got ${headerLayout.cols}`);
+      assert.equal(headerLayout.contrast, 50, `Expected contrast=50 before reset, got ${headerLayout.contrast}`);
+      assert.equal(headerLayout.activeTheme, "amber", `Expected themeId="amber" before reset, got ${headerLayout.activeTheme}`);
+      assert.ok(headerLayout.rt.right <= headerLayout.rg.left + 1, "Render time must not overlap #reset-glyphs-btn");
+      assert.ok(
+        Math.abs((headerLayout.rt.top + headerLayout.rt.height / 2) - (headerLayout.rg.top + headerLayout.rg.height / 2)) <= 2,
+        "Render time and #reset-glyphs-btn must align vertically"
+      );
+      assert.ok(headerLayout.rg.width >= 32 && headerLayout.rto.width >= 32 && headerLayout.rc.width >= 32, "All 3 Reset buttons must be visible");
+
+      screenshots.push({
+        path: await client.screenshot("audit_06_inspector_resets.png"),
+        caption: "Right Inspector showing per-section Glyphs, Tone, and Color resets",
+      });
+
+      // 1) Click #reset-glyphs-btn -> columns resets to 112 while contrast stays 50 & theme stays amber
+      await client.eval(`document.getElementById("reset-glyphs-btn").click()`);
+      await sleep(300);
+      const afterGlyphReset = await client.eval(`(() => ({
+        columns: Number(document.getElementById("ctrl-columns").value),
+        charsetId: document.getElementById("charset-select").value,
+        contrast: Number(document.getElementById("ctrl-contrast").value),
+        activeTheme: document.querySelector("#theme-swatches .theme-chip.is-active")?.dataset.themeId,
+      }))()`);
+      assert.equal(afterGlyphReset.columns, 112, `Glyphs reset must restore columns=112, got ${afterGlyphReset.columns}`);
+      assert.equal(afterGlyphReset.charsetId, "smooth", `Glyphs reset must restore charsetId="smooth", got ${afterGlyphReset.charsetId}`);
+      assert.equal(afterGlyphReset.contrast, 50, `Glyphs reset must leave contrast=50 untouched, got ${afterGlyphReset.contrast}`);
+      assert.equal(afterGlyphReset.activeTheme, "amber", `Glyphs reset must leave themeId="amber" untouched, got ${afterGlyphReset.activeTheme}`);
+
+      // 2) Click #reset-tone-btn -> contrast resets to 12 while theme stays amber & columns stays 112
+      await client.eval(`document.getElementById("reset-tone-btn").click()`);
+      await sleep(250);
+      const afterToneReset = await client.eval(`(() => ({
+        columns: Number(document.getElementById("ctrl-columns").value),
+        contrast: Number(document.getElementById("ctrl-contrast").value),
+        edgeStrength: Number(document.getElementById("ctrl-edgeStrength").value),
+        activeTheme: document.querySelector("#theme-swatches .theme-chip.is-active")?.dataset.themeId,
+      }))()`);
+      assert.equal(afterToneReset.contrast, 12, `Tone reset must restore contrast=12, got ${afterToneReset.contrast}`);
+      assert.equal(afterToneReset.edgeStrength, 0, `Tone reset must restore edgeStrength=0, got ${afterToneReset.edgeStrength}`);
+      assert.equal(afterToneReset.columns, 112, `Tone reset must keep columns=112, got ${afterToneReset.columns}`);
+      assert.equal(afterToneReset.activeTheme, "amber", `Tone reset must leave themeId="amber" untouched, got ${afterToneReset.activeTheme}`);
+
+      // 3) Click #reset-color-btn -> themeId resets to truecolor
+      await client.eval(`document.getElementById("reset-color-btn").click()`);
+      await sleep(250);
+      const afterColorReset = await client.eval(`(() => ({
+        columns: Number(document.getElementById("ctrl-columns").value),
+        contrast: Number(document.getElementById("ctrl-contrast").value),
+        activeTheme: document.querySelector("#theme-swatches .theme-chip.is-active")?.dataset.themeId,
+        fontSize: Number(document.getElementById("ctrl-fontSize").value),
+        lineHeight: Number(document.getElementById("ctrl-lineHeight").value),
+        colorBoost: document.getElementById("ctrl-colorBoost").checked,
+      }))()`);
+      assert.equal(afterColorReset.activeTheme, "truecolor", `Color reset must restore themeId="truecolor", got ${afterColorReset.activeTheme}`);
+      assert.equal(afterColorReset.fontSize, 10, `Color reset must restore fontSize=10, got ${afterColorReset.fontSize}`);
+      assert.equal(afterColorReset.lineHeight, 1.02, `Color reset must restore lineHeight=1.02, got ${afterColorReset.lineHeight}`);
+      assert.equal(afterColorReset.colorBoost, true, "Color reset must restore colorBoost=true");
+      assert.equal(afterColorReset.columns, 112, "Color reset must keep columns=112");
+      assert.equal(afterColorReset.contrast, 12, "Color reset must keep contrast=12");
+    });
+
+    // ------------------------------------------------------------------------
+    // TEST 9: Zero Console Errors & Zero Uncaught Exceptions
     // ------------------------------------------------------------------------
     await test("Zero console errors and zero uncaught page exceptions", () => {
       assert.deepEqual(consoleErrors, [], `Console errors encountered: ${JSON.stringify(consoleErrors)}`);
