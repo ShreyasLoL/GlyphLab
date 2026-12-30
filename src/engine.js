@@ -1,6 +1,7 @@
 // Pure high-precision image-to-ASCII engine
 // Features: area-averaged box downsampling, unsharp mask face clarity,
-// Atkinson / Floyd-Steinberg / Bayer 4x4 dithering, and Half-Block 2x mode.
+// Atkinson / Floyd-Steinberg / Bayer 4x4 dithering, Half-Block 2x,
+// Braille 2x4 dot-matrix, and directional Sobel edge strokes.
 
 import { CHARSETS, COLOR_THEMES } from "./presets.js";
 
@@ -11,6 +12,19 @@ const BAYER_4X4 = [
   [15, 7, 13, 5],
 ];
 
+const BRAILLE_BITS = [
+  [0x01, 0x08], // row 0: (0,0)->0x01, (1,0)->0x08
+  [0x02, 0x10], // row 1: (0,1)->0x02, (1,1)->0x10
+  [0x04, 0x20], // row 2: (0,2)->0x04, (1,2)->0x20
+  [0x40, 0x80], // row 3: (0,3)->0x40, (1,3)->0x80
+];
+
+const ALPHA_CUTOFF = 0.08;
+const MAX_ROWS = 420;
+const MIN_ROWS = 1;
+const MAX_COLS = 480;
+const MIN_COLS = 1;
+
 // Cache of optically sorted character ramps measured against active monospace font
 const calibratedRampCache = new Map();
 
@@ -20,7 +34,13 @@ const calibratedRampCache = new Map();
  * Eliminates luminance inversions/ringing on smooth gradients and facial skin tones.
  */
 export function getCalibratedRamp(rampId, rawChars, fontFamily = '"JetBrains Mono", Consolas, monospace') {
-  if (rampId === "custom" || rampId === "blocks" || rampId === "binary" || rampId === "geometric") {
+  if (
+    rampId === "custom" ||
+    rampId === "blocks" ||
+    rampId === "binary" ||
+    rampId === "geometric" ||
+    typeof document === "undefined"
+  ) {
     return Array.from(rawChars);
   }
   const cacheKey = `${rampId}:${rawChars}:${fontFamily}`;
@@ -35,6 +55,7 @@ export function getCalibratedRamp(rampId, rawChars, fontFamily = '"JetBrains Mon
   off.width = cellW;
   off.height = cellH;
   const ctx = off.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return Array.from(rawChars);
   ctx.font = `500 24px ${fontFamily}`;
   ctx.textBaseline = "middle";
   ctx.textAlign = "center";
@@ -99,8 +120,10 @@ export function rgbToHex(r, g, b) {
  * capped cleanly at maxDim to keep box-averaging fast and memory-light.
  */
 export function extractSourcePixels(source, maxDim = 2048) {
-  const natW = source.naturalWidth || source.videoWidth || source.width;
-  const natH = source.naturalHeight || source.videoHeight || source.height;
+  const rawW = Number(source?.naturalWidth || source?.videoWidth || source?.width || 1);
+  const rawH = Number(source?.naturalHeight || source?.videoHeight || source?.height || 1);
+  const natW = Number.isFinite(rawW) && rawW > 0 ? Math.max(1, Math.round(rawW)) : 1;
+  const natH = Number.isFinite(rawH) && rawH > 0 ? Math.max(1, Math.round(rawH)) : 1;
   const scale = Math.min(1, maxDim / Math.max(natW, natH));
   const w = Math.max(1, Math.round(natW * scale));
   const h = Math.max(1, Math.round(natH * scale));
@@ -128,12 +151,18 @@ export function extractSourcePixels(source, maxDim = 2048) {
  * Eliminates aliasing and moire on portraits and smooth gradients.
  */
 function boxDownsample(src, targetCols, targetRows) {
-  const { data, width: sw, height: sh } = src;
+  const data = src?.data;
+  const sw = Math.max(1, Math.round(Number(src?.width) || 1));
+  const sh = Math.max(1, Math.round(Number(src?.height) || 1));
   const total = targetCols * targetRows;
   const outR = new Float32Array(total);
   const outG = new Float32Array(total);
   const outB = new Float32Array(total);
   const outA = new Float32Array(total);
+
+  if (!data || data.length < 4) {
+    return { r: outR, g: outG, b: outB, a: outA, cols: targetCols, rows: targetRows };
+  }
 
   const scaleX = sw / targetCols;
   const scaleY = sh / targetRows;
@@ -291,14 +320,19 @@ function applyUnsharpMask(luma, cols, rows, amountPercent) {
 
 /**
  * Maps luminance [0..1] to character indices [0..levels-1] with chosen dithering.
+ * Skips transparent cells (alphaMask[i] === 0) so error diffusion never bleeds across cutouts.
  */
-function quantizeWithDither(luma, cols, rows, levels, mode, strengthPercent) {
+function quantizeWithDither(luma, cols, rows, levels, mode, strengthPercent, alphaMask = null) {
   const indices = new Uint16Array(luma.length);
   const maxIdx = Math.max(1, levels - 1);
   const strength = clamp01(strengthPercent / 100);
 
   if (mode === "none" || strength <= 0.001) {
     for (let i = 0; i < luma.length; i++) {
+      if (alphaMask && alphaMask[i] === 0) {
+        indices[i] = 0;
+        continue;
+      }
       indices[i] = Math.min(maxIdx, Math.max(0, Math.round(luma[i] * maxIdx)));
     }
     return indices;
@@ -310,6 +344,10 @@ function quantizeWithDither(luma, cols, rows, levels, mode, strengthPercent) {
       const bRow = BAYER_4X4[y & 3];
       for (let x = 0; x < cols; x++) {
         const i = y * cols + x;
+        if (alphaMask && alphaMask[i] === 0) {
+          indices[i] = 0;
+          continue;
+        }
         const threshold = bRow[x & 3] / 16 - 0.5;
         const v = clamp01(luma[i] + threshold * spread);
         indices[i] = Math.min(maxIdx, Math.max(0, Math.round(v * maxIdx)));
@@ -323,6 +361,10 @@ function quantizeWithDither(luma, cols, rows, levels, mode, strengthPercent) {
   for (let y = 0; y < rows; y++) {
     for (let x = 0; x < cols; x++) {
       const i = y * cols + x;
+      if (alphaMask && alphaMask[i] === 0) {
+        indices[i] = 0;
+        continue;
+      }
       const oldVal = clamp01(work[i]);
       const qIdx = Math.min(maxIdx, Math.max(0, Math.round(oldVal * maxIdx)));
       indices[i] = qIdx;
@@ -357,6 +399,62 @@ function quantizeWithDither(luma, cols, rows, levels, mode, strengthPercent) {
 }
 
 /**
+ * 3x3 Sobel directional edge detection on sharpened luminance.
+ * Replaces strong edges with tangent-aligned strokes ('|', '_', '/', '\\').
+ */
+function applyDirectionalSobelEdges(chars, sharpLuma, alphaMask, cols, rows, edgeStrength, aspectRatio) {
+  const strength = clamp01((Number(edgeStrength) || 0) / 100);
+  if (strength <= 0 || cols < 2 || rows < 2) return;
+
+  // Threshold scales smoothly from 0.78 (subtle) down to 0.14 (expressive)
+  const threshold = 0.78 - strength * 0.64;
+  const aspect = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 0.59;
+
+  for (let y = 0; y < rows; y++) {
+    const ym = y > 0 ? y - 1 : 0;
+    const yp = y < rows - 1 ? y + 1 : rows - 1;
+    const rM = ym * cols;
+    const r0 = y * cols;
+    const rP = yp * cols;
+
+    for (let x = 0; x < cols; x++) {
+      const i = r0 + x;
+      if (alphaMask && alphaMask[i] === 0) continue;
+
+      const xm = x > 0 ? x - 1 : 0;
+      const xp = x < cols - 1 ? x + 1 : cols - 1;
+
+      const tl = sharpLuma[rM + xm];
+      const tc = sharpLuma[rM + x];
+      const tr = sharpLuma[rM + xp];
+      const ml = sharpLuma[r0 + xm];
+      const mr = sharpLuma[r0 + xp];
+      const bl = sharpLuma[rP + xm];
+      const bc = sharpLuma[rP + x];
+      const br = sharpLuma[rP + xp];
+
+      const gx = -tl + tr - 2 * ml + 2 * mr - bl + br;
+      const gy = -tl - 2 * tc - tr + bl + 2 * bc + br;
+      const mag = Math.hypot(gx, gy) / 4;
+
+      if (mag <= threshold) continue;
+
+      // Compensate cell aspect ratio so 45 deg image edges map to 45 deg screen strokes
+      const deg = ((Math.atan2(gy * aspect, gx) * 180) / Math.PI + 180) % 180;
+      if (deg < 22.5 || deg >= 157.5) {
+        chars[i] = "|";
+      } else if (deg < 67.5) {
+        chars[i] = "/";
+      } else if (deg < 112.5) {
+        chars[i] = "_";
+      } else {
+        chars[i] = "\\";
+      }
+    }
+  }
+}
+
+/**
  * Resolves theme background & ink colors.
  */
 export function resolveThemeColors(settings) {
@@ -383,14 +481,33 @@ export function resolveThemeColors(settings) {
 }
 
 /**
- * Computes the complete ASCII / Half-Block frame model from source pixels and settings.
+ * Computes the complete ASCII / Braille / Half-Block frame model from source pixels and settings.
+ * Supports optional `{ overrideColumns }` for fast live preview during slider dragging.
  */
-export function generateAsciiFrame(src, settings) {
+export function generateAsciiFrame(src, settings, { overrideColumns } = {}) {
   const charsetDef = CHARSETS[settings.charsetId] || CHARSETS.smooth;
   const isHalfBlock = Boolean(charsetDef.isHalfBlock);
-  const cols = Math.max(20, Math.min(480, Math.round(settings.columns)));
-  const imgAspect = src.naturalHeight / src.naturalWidth;
-  const rows = Math.max(10, Math.round(cols * imgAspect * settings.aspectRatio));
+  const isBraille = Boolean(charsetDef.isBraille);
+
+  const requestedCols =
+    overrideColumns != null && Number.isFinite(Number(overrideColumns)) && Number(overrideColumns) > 0
+      ? Number(overrideColumns)
+      : Number(settings.columns);
+  const safeCols = Number.isFinite(requestedCols) && requestedCols > 0 ? requestedCols : 112;
+  const cols = Math.max(MIN_COLS, Math.min(MAX_COLS, Math.round(safeCols)));
+
+  const natW = Math.max(1, Number(src?.naturalWidth || src?.width) || 1);
+  const natH = Math.max(1, Number(src?.naturalHeight || src?.height) || 1);
+  const aspectRatio =
+    Number.isFinite(Number(settings.aspectRatio)) && Number(settings.aspectRatio) > 0
+      ? Number(settings.aspectRatio)
+      : 0.59;
+  const imgAspect = natH / natW;
+  const rawRows = cols * imgAspect * aspectRatio;
+  const rows = Math.max(
+    MIN_ROWS,
+    Math.min(MAX_ROWS, Math.round(Number.isFinite(rawRows) ? rawRows : MIN_ROWS))
+  );
 
   const theme = resolveThemeColors(settings);
 
@@ -405,8 +522,18 @@ export function generateAsciiFrame(src, settings) {
     const outR = new Uint8Array(totalSub);
     const outG = new Uint8Array(totalSub);
     const outB = new Uint8Array(totalSub);
+    const outA = new Uint8Array(totalSub);
 
     for (let i = 0; i < totalSub; i++) {
+      if (buf.a[i] < ALPHA_CUTOFF) {
+        outR[i] = 0;
+        outG[i] = 0;
+        outB[i] = 0;
+        outA[i] = 0;
+        continue;
+      }
+
+      outA[i] = Math.max(20, clamp255(buf.a[i] * 255));
       const baseL = Math.max(0.004, luma[i]);
       const ratio = settings.detailBoost > 0 ? Math.min(1.6, sharpLuma[i] / baseL) : 1;
       let rr = clamp255(buf.r[i] * ratio);
@@ -423,6 +550,12 @@ export function generateAsciiFrame(src, settings) {
         outR[i] = rr;
         outG[i] = gg;
         outB[i] = bb;
+      } else if (theme.mode === "monochrome") {
+        const y = clamp01((0.2126 * rr + 0.7152 * gg + 0.0722 * bb) / 255);
+        const k = theme.lightBg ? 1 - y : y;
+        outR[i] = clamp255(theme.bgRgb.r + (theme.fgRgb.r - theme.bgRgb.r) * k);
+        outG[i] = clamp255(theme.bgRgb.g + (theme.fgRgb.g - theme.bgRgb.g) * k);
+        outB[i] = clamp255(theme.bgRgb.b + (theme.fgRgb.b - theme.bgRgb.b) * k);
       } else {
         const y = clamp01((0.2126 * rr + 0.7152 * gg + 0.0722 * bb) / 255);
         const c = mapThemeColor(y, theme);
@@ -434,13 +567,157 @@ export function generateAsciiFrame(src, settings) {
 
     return {
       isHalfBlock: true,
+      isBraille: false,
       cols,
       rows,
       theme,
       topR: outR,
       topG: outG,
       topB: outB,
+      topA: outA,
       sampleRows,
+    };
+  }
+
+  if (isBraille) {
+    const subCols = cols * 2;
+    const subRows = rows * 4;
+    const buf = boxDownsample(src, subCols, subRows);
+    const rawLuma = applyToneAdjustments(buf, settings);
+    const sharpLuma = applyUnsharpMask(rawLuma, subCols, subRows, settings.detailBoost);
+
+    const subTotal = subCols * subRows;
+    const subAlphaMask = new Uint8Array(subTotal);
+    const dotInput = new Float32Array(subTotal);
+    const shouldInvertDots = Boolean(settings.invert) !== Boolean(theme.lightBg);
+
+    for (let k = 0; k < subTotal; k++) {
+      if (buf.a[k] < ALPHA_CUTOFF) {
+        subAlphaMask[k] = 0;
+        dotInput[k] = 0;
+      } else {
+        subAlphaMask[k] = 1;
+        dotInput[k] = shouldInvertDots ? 1 - sharpLuma[k] : sharpLuma[k];
+      }
+    }
+
+    const dotBits = quantizeWithDither(
+      dotInput,
+      subCols,
+      subRows,
+      2,
+      settings.ditherMode,
+      settings.ditherStrength,
+      subAlphaMask
+    );
+
+    const total = cols * rows;
+    const chars = new Array(total);
+    const fgR = new Uint8Array(total);
+    const fgG = new Uint8Array(total);
+    const fgB = new Uint8Array(total);
+    const alphaMask = new Uint8Array(total);
+    const boostLow = settings.colorBoost && !theme.lightBg;
+
+    for (let y = 0; y < rows; y++) {
+      const baseSubY = y * 4;
+      for (let x = 0; x < cols; x++) {
+        const baseSubX = x * 2;
+        const cellIdx = y * cols + x;
+
+        let mask = 0;
+        let alphaSum = 0;
+        let actR = 0;
+        let actG = 0;
+        let actB = 0;
+        let actLuma = 0;
+        let actCount = 0;
+        let opqR = 0;
+        let opqG = 0;
+        let opqB = 0;
+        let opqLuma = 0;
+        let opqCount = 0;
+
+        for (let dy = 0; dy < 4; dy++) {
+          const rowOff = (baseSubY + dy) * subCols + baseSubX;
+          for (let dx = 0; dx < 2; dx++) {
+            const si = rowOff + dx;
+            alphaSum += buf.a[si];
+            if (subAlphaMask[si] === 1) {
+              opqR += buf.r[si];
+              opqG += buf.g[si];
+              opqB += buf.b[si];
+              opqLuma += sharpLuma[si];
+              opqCount++;
+              if (dotBits[si] === 1) {
+                mask |= BRAILLE_BITS[dy][dx];
+                actR += buf.r[si];
+                actG += buf.g[si];
+                actB += buf.b[si];
+                actLuma += sharpLuma[si];
+                actCount++;
+              }
+            }
+          }
+        }
+
+        const cellAlpha = alphaSum / 8;
+        if (cellAlpha < ALPHA_CUTOFF || opqCount === 0) {
+          alphaMask[cellIdx] = 0;
+          chars[cellIdx] = "\u2800";
+          fgR[cellIdx] = 0;
+          fgG[cellIdx] = 0;
+          fgB[cellIdx] = 0;
+          continue;
+        }
+
+        alphaMask[cellIdx] = 1;
+        chars[cellIdx] = String.fromCharCode(0x2800 | mask);
+
+        const cellLuma = actCount > 0 ? actLuma / actCount : opqLuma / opqCount;
+        if (theme.mode === "truecolor") {
+          let rr = actCount > 0 ? actR / actCount : opqR / opqCount;
+          let gg = actCount > 0 ? actG / actCount : opqG / opqCount;
+          let bb = actCount > 0 ? actB / actCount : opqB / opqCount;
+          if (settings.invert) {
+            rr = 255 - rr;
+            gg = 255 - gg;
+            bb = 255 - bb;
+          }
+          if (boostLow) {
+            const lift = 18;
+            rr = rr + (255 - rr) * (lift / 255) * cellLuma;
+            gg = gg + (255 - gg) * (lift / 255) * cellLuma;
+            bb = bb + (255 - bb) * (lift / 255) * cellLuma;
+          }
+          fgR[cellIdx] = clamp255(rr);
+          fgG[cellIdx] = clamp255(gg);
+          fgB[cellIdx] = clamp255(bb);
+        } else if (theme.mode === "monochrome") {
+          fgR[cellIdx] = theme.fgRgb.r;
+          fgG[cellIdx] = theme.fgRgb.g;
+          fgB[cellIdx] = theme.fgRgb.b;
+        } else {
+          const t = settings.invert ? 1 - cellLuma : cellLuma;
+          const c = mapThemeColor(t, theme);
+          fgR[cellIdx] = c.r;
+          fgG[cellIdx] = c.g;
+          fgB[cellIdx] = c.b;
+        }
+      }
+    }
+
+    return {
+      isHalfBlock: false,
+      isBraille: true,
+      cols,
+      rows,
+      theme,
+      chars,
+      fgR,
+      fgG,
+      fgB,
+      alphaMask,
     };
   }
 
@@ -457,6 +734,12 @@ export function generateAsciiFrame(src, settings) {
   if (shouldInvertRamp) rampArr.reverse();
 
   const buf = boxDownsample(src, cols, rows);
+  const total = cols * rows;
+  const alphaMask = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    alphaMask[i] = buf.a[i] >= ALPHA_CUTOFF ? 1 : 0;
+  }
+
   const rawLuma = applyToneAdjustments(buf, settings);
   const sharpLuma = applyUnsharpMask(rawLuma, cols, rows, settings.detailBoost);
   const indices = quantizeWithDither(
@@ -465,10 +748,10 @@ export function generateAsciiFrame(src, settings) {
     rows,
     rampArr.length,
     settings.ditherMode,
-    settings.ditherStrength
+    settings.ditherStrength,
+    alphaMask
   );
 
-  const total = cols * rows;
   const chars = new Array(total);
   const fgR = new Uint8Array(total);
   const fgG = new Uint8Array(total);
@@ -477,6 +760,14 @@ export function generateAsciiFrame(src, settings) {
   const boostLow = settings.colorBoost && !theme.lightBg;
 
   for (let i = 0; i < total; i++) {
+    if (alphaMask[i] === 0) {
+      chars[i] = " ";
+      fgR[i] = 0;
+      fgG[i] = 0;
+      fgB[i] = 0;
+      continue;
+    }
+
     const ch = rampArr[indices[i]];
     chars[i] = ch;
 
@@ -512,8 +803,22 @@ export function generateAsciiFrame(src, settings) {
     }
   }
 
+  // Optional directional Sobel edge strokes (skipped for halfblock/braille/transparent cells)
+  if ((Number(settings.edgeStrength) || 0) > 0) {
+    applyDirectionalSobelEdges(
+      chars,
+      sharpLuma,
+      alphaMask,
+      cols,
+      rows,
+      settings.edgeStrength,
+      aspectRatio
+    );
+  }
+
   return {
     isHalfBlock: false,
+    isBraille: false,
     cols,
     rows,
     theme,
@@ -521,6 +826,7 @@ export function generateAsciiFrame(src, settings) {
     fgR,
     fgG,
     fgB,
+    alphaMask,
   };
 }
 
@@ -550,7 +856,7 @@ function mapThemeColor(t, theme) {
  */
 export function renderFrameToCanvas(canvas, frame, settings, options = {}) {
   const {
-    scale = window.devicePixelRatio || 1,
+    scale = (typeof window !== "undefined" && window.devicePixelRatio) || 1,
     padding = 24,
     transparentBg = settings.transparentBg,
     terminalChrome = false,
@@ -637,6 +943,7 @@ export function renderFrameToCanvas(canvas, frame, settings, options = {}) {
   if (frame.isHalfBlock) {
     const subH = lineHeightPx / 2;
     const cellW = charAdvance + 0.35; // overlap 0.35px to avoid hairline subpixel seams
+    const hasTopA = Boolean(frame.topA);
     for (let y = 0; y < frame.rows; y++) {
       const topRow = y * 2 * frame.cols;
       const botRow = (y * 2 + 1) * frame.cols;
@@ -645,32 +952,54 @@ export function renderFrameToCanvas(canvas, frame, settings, options = {}) {
         const px = originX + x * charAdvance;
         const ti = topRow + x;
         const bi = botRow + x;
-        ctx.fillStyle = `rgb(${frame.topR[ti]},${frame.topG[ti]},${frame.topB[ti]})`;
-        ctx.fillRect(px, py, cellW, subH + 0.35);
-        ctx.fillStyle = `rgb(${frame.topR[bi]},${frame.topG[bi]},${frame.topB[bi]})`;
-        ctx.fillRect(px, py + subH, cellW, subH + 0.35);
+        const ta = hasTopA ? frame.topA[ti] : 255;
+        if (ta >= 20) {
+          ctx.fillStyle =
+            ta < 255
+              ? `rgba(${frame.topR[ti]},${frame.topG[ti]},${frame.topB[ti]},${(ta / 255).toFixed(3)})`
+              : `rgb(${frame.topR[ti]},${frame.topG[ti]},${frame.topB[ti]})`;
+          ctx.fillRect(px, py, cellW, subH + 0.35);
+        }
+        const ba = hasTopA ? frame.topA[bi] : 255;
+        if (ba >= 20) {
+          ctx.fillStyle =
+            ba < 255
+              ? `rgba(${frame.topR[bi]},${frame.topG[bi]},${frame.topB[bi]},${(ba / 255).toFixed(3)})`
+              : `rgb(${frame.topR[bi]},${frame.topG[bi]},${frame.topB[bi]})`;
+          ctx.fillRect(px, py + subH, cellW, subH + 0.35);
+        }
       }
     }
   } else {
     ctx.font = `500 ${fontSize}px ${fontFamily}`;
     ctx.textBaseline = "top";
     ctx.textAlign = "left";
+    const alphaMask = frame.alphaMask;
 
-    // Fast path for monochrome themes (batch row strings)
-    if (frame.theme.mode === "monochrome") {
+    // Fast path for monochrome non-Braille themes (batch row strings)
+    if (frame.theme.mode === "monochrome" && !frame.isBraille && settings.letterSpacing === 0) {
       ctx.fillStyle = frame.theme.fg;
       for (let y = 0; y < frame.rows; y++) {
         const rowStart = y * frame.cols;
         const py = originY + y * lineHeightPx;
-        if (settings.letterSpacing === 0) {
-          let line = "";
-          for (let x = 0; x < frame.cols; x++) line += frame.chars[rowStart + x];
-          ctx.fillText(line, originX, py);
-        } else {
-          for (let x = 0; x < frame.cols; x++) {
-            const ch = frame.chars[rowStart + x];
-            if (ch !== " ") ctx.fillText(ch, originX + x * charAdvance, py);
-          }
+        let line = "";
+        for (let x = 0; x < frame.cols; x++) {
+          const idx = rowStart + x;
+          line += alphaMask && alphaMask[idx] === 0 ? " " : frame.chars[idx];
+        }
+        ctx.fillText(line, originX, py);
+      }
+    } else if (frame.theme.mode === "monochrome") {
+      ctx.fillStyle = frame.theme.fg;
+      for (let y = 0; y < frame.rows; y++) {
+        const rowStart = y * frame.cols;
+        const py = originY + y * lineHeightPx;
+        for (let x = 0; x < frame.cols; x++) {
+          const idx = rowStart + x;
+          if (alphaMask && alphaMask[idx] === 0) continue;
+          const ch = frame.chars[idx];
+          if (ch === " " || ch === "\u2800") continue;
+          ctx.fillText(ch, originX + x * charAdvance, py);
         }
       }
     } else {
@@ -681,8 +1010,9 @@ export function renderFrameToCanvas(canvas, frame, settings, options = {}) {
         const py = originY + y * lineHeightPx;
         for (let x = 0; x < frame.cols; x++) {
           const i = rowStart + x;
+          if (alphaMask && alphaMask[i] === 0) continue;
           const ch = frame.chars[i];
-          if (ch === " ") continue;
+          if (ch === " " || ch === "\u2800") continue;
           const color = `rgb(${frame.fgR[i]},${frame.fgG[i]},${frame.fgB[i]})`;
           if (color !== lastColor) {
             ctx.fillStyle = color;
