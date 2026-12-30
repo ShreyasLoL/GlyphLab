@@ -36,6 +36,18 @@ import {
   saveCustomPreset,
   saveWorkspaceState,
 } from "./storage.js";
+import {
+  clearCachedImages,
+  decodeCachedBlobToImage,
+  deleteCachedImage,
+  exportCacheArchive,
+  formatCacheBytes,
+  getCachedImageBlob,
+  getCacheStats,
+  importCacheArchive,
+  listCachedImages,
+  saveCachedImage,
+} from "./cache.js";
 
 const isWindowsPlatform =
   typeof navigator !== "undefined" &&
@@ -73,6 +85,11 @@ const state = {
   renderQueued: false,
   scrubPreviewActive: false,
   scrubSettleTimer: null,
+  // Local IndexedDB image cache & history state
+  cacheEnabled: true,
+  lastCachedImageId: null,
+  cachedImages: [],
+  cacheStats: { count: 0, totalBytes: 0 },
   // Live video / webcam state
   mediaActive: false,
   mediaMode: "idle",
@@ -118,6 +135,14 @@ const el = {
   transformFlipH: document.getElementById("transform-flip-h"),
   transformFlipV: document.getElementById("transform-flip-v"),
   transformCrop: document.getElementById("transform-crop"),
+  historyMeta: document.getElementById("history-meta"),
+  ctrlCacheEnabled: document.getElementById("ctrl-cache-enabled"),
+  historyImportBtn: document.getElementById("history-import-btn"),
+  historyExportBtn: document.getElementById("history-export-btn"),
+  historyClearBtn: document.getElementById("history-clear-btn"),
+  historyImportInput: document.getElementById("history-import-input"),
+  historyEmpty: document.getElementById("history-empty"),
+  historyGrid: document.getElementById("history-grid"),
   sampleGrid: document.getElementById("sample-grid"),
   presetList: document.getElementById("preset-list"),
   savePresetBtn: document.getElementById("save-preset-btn"),
@@ -202,6 +227,8 @@ const persistWorkspace = createDebouncedSaver(() => {
     terminalWidthMode: state.terminalWidthMode,
     pngScale: state.pngScale,
     activePresetId: state.activePresetId,
+    cacheEnabled: state.cacheEnabled,
+    lastCachedImageId: state.lastCachedImageId,
   });
 }, 220);
 
@@ -213,6 +240,7 @@ function init() {
   buildThemeSwatches();
   bindControls();
   bindTransformControls();
+  bindHistoryControls();
   bindCustomPresetControls();
   bindMediaControls();
   bindViewportGestures();
@@ -235,6 +263,10 @@ function init() {
     if (restored.terminalShell) state.terminalShell = restored.terminalShell;
     if (restored.terminalWidthMode) state.terminalWidthMode = restored.terminalWidthMode;
     if (restored.pngScale) state.pngScale = restored.pngScale;
+    if (typeof restored.cacheEnabled === "boolean") state.cacheEnabled = restored.cacheEnabled;
+    if (typeof restored.lastCachedImageId === "string" || restored.lastCachedImageId === null) {
+      state.lastCachedImageId = restored.lastCachedImageId;
+    }
 
     if (restored.activePresetId && findPresetById(restored.activePresetId)) {
       state.activePresetId = restored.activePresetId;
@@ -251,9 +283,15 @@ function init() {
   syncTerminalWidthUI();
   syncPngScaleUI();
   syncTransformUI();
+  syncCacheToggleUI();
   updateActivePresetHighlight();
 
-  loadSample("portrait", true);
+  if (state.cacheEnabled && state.lastCachedImageId) {
+    restoreCachedImageOnBoot(state.lastCachedImageId);
+  } else {
+    loadSample("portrait", true, false);
+    refreshHistoryUI();
+  }
 
   // Flush any pending debounced workspace save before page unload
   window.addEventListener("pagehide", () => {
@@ -305,7 +343,7 @@ function buildSampleGallery() {
   }
 }
 
-function loadSample(sampleId, shouldFit = false) {
+function loadSample(sampleId, shouldFit = false, clearCachedSelection = true) {
   const sample = SAMPLES.find((s) => s.id === sampleId);
   const canvas = sampleCanvases.get(sampleId);
   if (!sample || !canvas) return;
@@ -316,12 +354,17 @@ function loadSample(sampleId, shouldFit = false) {
   imageLoadToken.cancel();
 
   state.sourceId = sampleId;
+  if (clearCachedSelection && state.lastCachedImageId !== null) {
+    state.lastCachedImageId = null;
+    persistWorkspace.flush();
+  }
   resetSourceTransform(false);
   setSourceMedia(canvas, sample.name, shouldFit);
 
   for (const node of el.sampleGrid.querySelectorAll(".sample-card")) {
     node.classList.toggle("is-active", node.dataset.sampleId === sampleId);
   }
+  updateActiveHistoryHighlight();
 }
 
 function isIdentityTransform(t) {
@@ -480,9 +523,12 @@ function bindMediaControls() {
 
     imageLoadToken.cancel();
     state.sourceId = null;
+    state.lastCachedImageId = null;
+    persistWorkspace.flush();
     for (const node of el.sampleGrid.querySelectorAll(".sample-card")) {
       node.classList.remove("is-active");
     }
+    updateActiveHistoryHighlight();
     resetSourceTransform(false);
     state.needsVideoFit = true;
     state.videoFrameCounter = 0;
@@ -529,9 +575,12 @@ async function loadMediaFile(file) {
   if (isVideoFile(file)) {
     imageLoadToken.cancel();
     state.sourceId = null;
+    state.lastCachedImageId = null;
+    persistWorkspace.flush();
     for (const node of el.sampleGrid.querySelectorAll(".sample-card")) {
       node.classList.remove("is-active");
     }
+    updateActiveHistoryHighlight();
     resetSourceTransform(false);
     state.needsVideoFit = true;
     state.videoFrameCounter = 0;
@@ -564,6 +613,24 @@ async function loadMediaFile(file) {
     }
     resetSourceTransform(false);
     setSourceMedia(res.image, res.name, true);
+
+    if (state.cacheEnabled) {
+      const saved = await saveCachedImage({
+        image: res.image,
+        originalBlob: file,
+        name: res.name,
+      });
+      if (!token.isStale() && saved) {
+        state.lastCachedImageId = saved.id;
+        persistWorkspace.flush();
+      }
+      await refreshHistoryUI();
+    } else {
+      state.lastCachedImageId = null;
+      persistWorkspace.flush();
+      updateActiveHistoryHighlight();
+    }
+
     showToast(`Loaded "${res.name}"`);
   } catch (err) {
     if (err?.code === "UNSUPPORTED_TYPE") {
@@ -574,6 +641,246 @@ async function loadMediaFile(file) {
       showToast("Could not decode media file");
     }
   }
+}
+
+/* ==================== IndexedDB Image Cache & History ==================== */
+
+function syncCacheToggleUI() {
+  if (el.ctrlCacheEnabled) {
+    el.ctrlCacheEnabled.checked = Boolean(state.cacheEnabled);
+  }
+}
+
+function updateActiveHistoryHighlight() {
+  if (!el.historyGrid) return;
+  for (const card of el.historyGrid.querySelectorAll(".history-card")) {
+    card.classList.toggle("is-active", card.dataset.cacheId === state.lastCachedImageId);
+  }
+}
+
+function renderHistoryUI() {
+  const items = state.cachedImages;
+  const { count, totalBytes } = state.cacheStats;
+
+  if (el.historyMeta) {
+    el.historyMeta.textContent = count > 0 ? `${count} · ${formatCacheBytes(totalBytes)}` : "0";
+  }
+
+  if (el.historyExportBtn) el.historyExportBtn.disabled = count === 0;
+  if (el.historyClearBtn) el.historyClearBtn.disabled = count === 0;
+
+  if (!el.historyGrid || !el.historyEmpty) return;
+
+  if (items.length === 0) {
+    el.historyGrid.innerHTML = "";
+    el.historyGrid.classList.add("is-hidden");
+    el.historyEmpty.classList.remove("is-hidden");
+    return;
+  }
+
+  el.historyEmpty.classList.add("is-hidden");
+  el.historyGrid.classList.remove("is-hidden");
+  el.historyGrid.innerHTML = "";
+
+  for (const item of items) {
+    const wrap = document.createElement("div");
+    wrap.className = "history-item";
+    wrap.setAttribute("role", "listitem");
+
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "history-card";
+    card.dataset.cacheId = item.id;
+    if (item.id === state.lastCachedImageId) {
+      card.classList.add("is-active");
+    }
+
+    const thumb = document.createElement("img");
+    thumb.className = "history-preview";
+    thumb.alt = item.name;
+    thumb.loading = "lazy";
+    thumb.src = item.thumbDataUrl || "";
+
+    const label = document.createElement("span");
+    label.className = "history-label";
+    label.textContent = item.name;
+    label.title = item.name;
+
+    const dims = document.createElement("span");
+    dims.className = "history-dims";
+    dims.textContent = `${item.width} × ${item.height}`;
+
+    card.append(thumb, label, dims);
+    card.addEventListener("click", () => {
+      loadCachedImageById(item.id, { shouldFit: true, silent: false });
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "history-delete-btn";
+    delBtn.dataset.deleteId = item.id;
+    delBtn.title = `Remove "${item.name}" from history`;
+    delBtn.setAttribute("aria-label", `Remove ${item.name} from history`);
+    delBtn.textContent = "×";
+    delBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await deleteCachedImage(item.id);
+      if (state.lastCachedImageId === item.id) {
+        state.lastCachedImageId = null;
+        persistWorkspace.flush();
+      }
+      await refreshHistoryUI();
+      showToast(`Removed "${item.name}" from history`);
+    });
+
+    wrap.append(card, delBtn);
+    el.historyGrid.appendChild(wrap);
+  }
+}
+
+async function refreshHistoryUI() {
+  const [items, stats] = await Promise.all([listCachedImages(), getCacheStats()]);
+  state.cachedImages = items;
+  state.cacheStats = stats;
+  renderHistoryUI();
+}
+
+async function loadCachedImageById(id, { shouldFit = true, silent = false } = {}) {
+  if (!id) return false;
+  if (state.mediaActive) {
+    videoController.stop();
+  }
+
+  const token = imageLoadToken.next();
+  const record = await getCachedImageBlob(id);
+  if (token.isStale() || !record || !record.blob) {
+    return false;
+  }
+
+  let img;
+  try {
+    img = await decodeCachedBlobToImage(record.blob);
+  } catch {
+    return false;
+  }
+  if (token.isStale()) return false;
+
+  state.sourceId = null;
+  state.lastCachedImageId = record.id;
+  for (const node of el.sampleGrid.querySelectorAll(".sample-card")) {
+    node.classList.remove("is-active");
+  }
+  resetSourceTransform(false);
+  setSourceMedia(img, record.name, shouldFit);
+  persistWorkspace.flush();
+  await refreshHistoryUI();
+
+  if (!silent) {
+    showToast(`Loaded "${record.name}"`);
+  }
+  return true;
+}
+
+async function restoreCachedImageOnBoot(id) {
+  await refreshHistoryUI();
+  const restored = await loadCachedImageById(id, { shouldFit: true, silent: true });
+  if (!restored && !state.sourcePixels) {
+    state.lastCachedImageId = null;
+    persistWorkspace.flush();
+    loadSample("portrait", true, false);
+  }
+}
+
+function bindHistoryControls() {
+  el.ctrlCacheEnabled.addEventListener("change", (e) => {
+    state.cacheEnabled = e.target.checked;
+    persistWorkspace.flush();
+    showToast(state.cacheEnabled ? "Local image caching enabled" : "Local image caching paused");
+  });
+
+  el.historyImportBtn.addEventListener("click", () => {
+    el.historyImportInput.click();
+  });
+
+  el.historyImportInput.addEventListener("change", async (e) => {
+    const files = Array.from(e.target.files || []);
+    el.historyImportInput.value = "";
+    if (files.length === 0) return;
+
+    let totalImported = 0;
+    let lastImportedId = null;
+    let hadError = false;
+
+    for (const file of files) {
+      const lowerName = (file.name || "").toLowerCase();
+      const isJsonArchive =
+        lowerName.endsWith(".json") || (file.type || "").toLowerCase() === "application/json";
+
+      if (isJsonArchive) {
+        try {
+          const res = await importCacheArchive(file);
+          totalImported += res.importedCount;
+          if (res.lastId) lastImportedId = res.lastId;
+        } catch {
+          hadError = true;
+        }
+      } else {
+        try {
+          const decoded = await loadImageFromFile(file, {
+            onStatus: (msg) => showToast(msg, 10000),
+          });
+          if (!decoded.aborted && decoded.image) {
+            const saved = await saveCachedImage({
+              image: decoded.image,
+              originalBlob: file,
+              name: decoded.name,
+            });
+            if (saved) {
+              totalImported += 1;
+              lastImportedId = saved.id;
+            }
+          }
+        } catch {
+          hadError = true;
+        }
+      }
+    }
+
+    await refreshHistoryUI();
+    if (lastImportedId) {
+      await loadCachedImageById(lastImportedId, { shouldFit: true, silent: true });
+    }
+
+    if (totalImported > 0) {
+      showToast(
+        `Imported ${totalImported} ${totalImported === 1 ? "image" : "images"} into history`
+      );
+    } else if (hadError) {
+      showToast("Could not import selected file");
+    } else {
+      showToast("No valid images found to import");
+    }
+  });
+
+  el.historyExportBtn.addEventListener("click", async () => {
+    if (state.cachedImages.length === 0) {
+      showToast("No cached images to export");
+      return;
+    }
+    const blob = await exportCacheArchive();
+    triggerDownload(blob, "glyphlab-history.json", "application/json;charset=utf-8");
+    const n = state.cachedImages.length;
+    showToast(`Exported ${n} cached ${n === 1 ? "image" : "images"}`);
+  });
+
+  el.historyClearBtn.addEventListener("click", async () => {
+    if (state.cachedImages.length === 0) return;
+    await clearCachedImages();
+    state.lastCachedImageId = null;
+    persistWorkspace.flush();
+    await refreshHistoryUI();
+    showToast("Cleared image history");
+  });
 }
 
 /* ==================== Presets, Custom Saved Presets & Themes ==================== */

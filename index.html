@@ -311,6 +311,67 @@
               </div>
             </section>
 
+            <section id="history-panel" class="panel-group history-panel" aria-label="Cached image history">
+              <div class="panel-header">
+                <div class="history-header-left">
+                  <span class="panel-title">History</span>
+                  <span id="history-meta" class="panel-note history-meta">0</span>
+                </div>
+                <label
+                  class="history-cache-toggle"
+                  for="ctrl-cache-enabled"
+                  title="Automatically cache dropped and pasted images locally"
+                >
+                  <span>Cache</span>
+                  <span class="switch switch-sm">
+                    <input id="ctrl-cache-enabled" type="checkbox" checked />
+                    <span class="switch-track"></span>
+                  </span>
+                </label>
+              </div>
+
+              <div class="history-actions" role="toolbar" aria-label="History actions">
+                <button
+                  id="history-import-btn"
+                  class="history-action-btn"
+                  type="button"
+                  title="Import GlyphLab history JSON or multiple image files"
+                >
+                  Import
+                </button>
+                <button
+                  id="history-export-btn"
+                  class="history-action-btn"
+                  type="button"
+                  disabled
+                  title="Export cached history as glyphlab-history.json"
+                >
+                  Export
+                </button>
+                <button
+                  id="history-clear-btn"
+                  class="history-action-btn is-danger"
+                  type="button"
+                  disabled
+                  title="Clear all cached images"
+                >
+                  Clear
+                </button>
+                <input
+                  id="history-import-input"
+                  type="file"
+                  accept=".json,application/json,image/*,.heic,.heif"
+                  multiple
+                  hidden
+                />
+              </div>
+
+              <div id="history-empty" class="history-empty">
+                Dropped &amp; pasted images are cached locally
+              </div>
+              <div id="history-grid" class="history-grid is-hidden" role="list"></div>
+            </section>
+
             <section class="panel-group">
               <div class="panel-header">
                 <span class="panel-title">Samples</span>

@@ -152,6 +152,22 @@ export function loadWorkspaceState(defaultSettings) {
     result.activePresetId = null;
   }
 
+  if (typeof data.cacheEnabled === "boolean") {
+    result.cacheEnabled = data.cacheEnabled;
+  } else {
+    result.cacheEnabled = true;
+  }
+
+  if (
+    typeof data.lastCachedImageId === "string" &&
+    data.lastCachedImageId.length > 0 &&
+    data.lastCachedImageId.length <= 96
+  ) {
+    result.lastCachedImageId = data.lastCachedImageId;
+  } else {
+    result.lastCachedImageId = null;
+  }
+
   return result;
 }
 
@@ -162,6 +178,8 @@ export function saveWorkspaceState({
   terminalWidthMode,
   pngScale,
   activePresetId,
+  cacheEnabled = true,
+  lastCachedImageId = null,
 }) {
   return safeWriteJson(WORKSPACE_KEY, {
     v: 1,
@@ -171,6 +189,13 @@ export function saveWorkspaceState({
     terminalWidthMode: VALID_WIDTH_MODES.has(terminalWidthMode) ? terminalWidthMode : "match",
     pngScale: VALID_PNG_SCALES.has(pngScale) ? pngScale : 2,
     activePresetId: typeof activePresetId === "string" ? activePresetId : null,
+    cacheEnabled: typeof cacheEnabled === "boolean" ? cacheEnabled : true,
+    lastCachedImageId:
+      typeof lastCachedImageId === "string" &&
+      lastCachedImageId.length > 0 &&
+      lastCachedImageId.length <= 96
+        ? lastCachedImageId
+        : null,
   });
 }
 
