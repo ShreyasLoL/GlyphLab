@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#101012" />
+    <title>GlyphLab — ASCII &amp; Terminal Art Studio</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2318181B'/%3E%3Crect x='1' y='1' width='30' height='30' rx='7' fill='none' stroke='%234F8BFF' stroke-opacity='0.45'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='monospace' font-size='17' font-weight='700' fill='%234F8BFF'%3E%23%3C/text%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles/tokens.css" />
+    <link rel="stylesheet" href="./styles/studio.css" />
+  </head>
+  <body>
+    <div id="app" class="studio-shell">
+      <!-- Top Studio Toolbar -->
+      <header class="topbar" role="banner">
+        <div class="topbar-left">
+          <button
+            id="toggle-left-btn"
+            class="icon-btn"
+            type="button"
+            title="Toggle assets rail ([)"
+            aria-label="Toggle left panel"
+            aria-pressed="true"
+          >
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.3" />
+              <path d="M5.5 2.5V13.5" stroke="currentColor" stroke-width="1.3" />
+            </svg>
+          </button>
+
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+                <path d="M5.5 2.5L4.2 13.5M11.8 2.5L10.5 13.5M2.5 5.8H13.8M2.2 10.2H13.5" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" />
+              </svg>
+            </span>
+            <span class="brand-name">GlyphLab</span>
+          </div>
+
+          <span class="topbar-sep" aria-hidden="true"></span>
+
+          <div class="doc-crumb">
+            <span id="doc-name" class="doc-name">Studio Portrait</span>
+            <span id="doc-meta" class="doc-meta">116 × 66</span>
+          </div>
+        </div>
+
+        <div class="topbar-center">
+          <div class="segmented" id="view-mode-switch" role="tablist" aria-label="Canvas mode">
+            <span class="segmented-thumb" aria-hidden="true"></span>
+            <button
+              class="segmented-btn is-active"
+              type="button"
+              role="tab"
+              data-view="studio"
+              aria-selected="true"
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2" stroke="currentColor" stroke-width="1.3" />
+                <path d="M2.2 6H13.8" stroke="currentColor" stroke-width="1.2" />
+              </svg>
+              <span>Studio</span>
+            </button>
+            <button
+              class="segmented-btn"
+              type="button"
+              role="tab"
+              data-view="terminal"
+              aria-selected="false"
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="1.8" y="2.5" width="12.4" height="11" rx="2" stroke="currentColor" stroke-width="1.3" />
+                <path d="M4.8 6.4L7.1 8.2L4.8 10" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M8.4 10H11.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+              </svg>
+              <span>Terminal</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button
+            id="copy-plain-btn"
+            class="btn btn-secondary btn-copy-fixed"
+            type="button"
+            title="Copy plain ASCII text (C)"
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.6" stroke="currentColor" stroke-width="1.3" />
+              <path d="M10.8 5.2V3.8C10.8 2.9 10.1 2.2 9.2 2.2H3.8C2.9 2.2 2.2 2.9 2.2 3.8V9.2C2.2 10.1 2.9 10.8 3.8 10.8H5.2" stroke="currentColor" stroke-width="1.3" />
+            </svg>
+            <span class="btn-label">Copy text</span>
+          </button>
+
+          <button
+            id="copy-terminal-btn"
+            class="btn btn-secondary btn-term-fixed"
+            type="button"
+            title="Copy color terminal command for Bash/Zsh or PowerShell"
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M3.5 5.2L6.6 8L3.5 10.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M8.2 10.8H12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            </svg>
+            <span class="btn-label">Copy terminal</span>
+          </button>
+
+          <div class="popover-anchor">
+            <button
+              id="export-trigger-btn"
+              class="btn btn-primary"
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded="false"
+            >
+              <span>Export</span>
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4.5 6.2L8 9.8L11.5 6.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+
+            <div id="export-popover" class="popover popover-export" role="menu" aria-hidden="true">
+              <div class="popover-section">
+                <div class="popover-title">Image export (PNG)</div>
+                <div class="popover-row">
+                  <span class="popover-label">Resolution</span>
+                  <div class="mini-seg" id="png-scale-seg">
+                    <button type="button" class="mini-seg-btn" data-scale="1">1x</button>
+                    <button type="button" class="mini-seg-btn is-active" data-scale="2">2x</button>
+                    <button type="button" class="mini-seg-btn" data-scale="3">3x</button>
+                  </div>
+                </div>
+                <label class="popover-check">
+                  <input id="export-transparent-chk" type="checkbox" />
+                  <span>Transparent background</span>
+                </label>
+                <label class="popover-check">
+                  <input id="export-frame-chk" type="checkbox" />
+                  <span>Include terminal window frame</span>
+                </label>
+                <button id="export-png-btn" class="popover-action is-primary" type="button" role="menuitem">
+                  <span>Download PNG</span>
+                  <span id="png-size-hint" class="popover-hint">2x Hi-DPI</span>
+                </button>
+              </div>
+
+              <div class="popover-divider"></div>
+
+              <div class="popover-section">
+                <div class="popover-title">Terminal &amp; code</div>
+                <button id="export-bash-btn" class="popover-action" type="button" role="menuitem">
+                  <span>Copy Bash / Zsh command</span>
+                  <span class="popover-hint">printf ANSI</span>
+                </button>
+                <button id="export-ps-btn" class="popover-action" type="button" role="menuitem">
+                  <span>Copy PowerShell command</span>
+                  <span class="popover-hint">Win Terminal</span>
+                </button>
+                <button id="export-ans-btn" class="popover-action" type="button" role="menuitem">
+                  <span>Download raw ANSI (.ans)</span>
+                  <span class="popover-hint">24-bit color</span>
+                </button>
+                <button id="export-txt-btn" class="popover-action" type="button" role="menuitem">
+                  <span>Download plain text (.txt)</span>
+                  <span class="popover-hint">UTF-8</span>
+                </button>
+                <button id="export-html-btn" class="popover-action" type="button" role="menuitem">
+                  <span>Download colored HTML</span>
+                  <span class="popover-hint">Standalone</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <button
+            id="toggle-right-btn"
+            class="icon-btn"
+            type="button"
+            title="Toggle inspector (])"
+            aria-label="Toggle right inspector"
+            aria-pressed="true"
+          >
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.3" />
+              <path d="M10.5 2.5V13.5" stroke="currentColor" stroke-width="1.3" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Workspace Body -->
+      <div class="workspace">
+        <!-- Left Assets & Presets Rail -->
+        <aside id="left-rail" class="rail rail-left" aria-label="Source and presets">
+          <div class="rail-scroll">
+            <section class="panel-group">
+              <div class="panel-header">
+                <span class="panel-title">Source</span>
+                <button id="upload-trigger-btn" class="text-btn" type="button">Replace</button>
+              </div>
+
+              <div
+                id="drop-card"
+                class="source-card"
+                role="button"
+                tabindex="0"
+                aria-label="Upload or drop an image"
+              >
+                <canvas id="source-thumb" class="source-thumb" width="64" height="64"></canvas>
+                <div class="source-info">
+                  <div id="source-filename" class="source-filename">Studio Portrait</div>
+                  <div id="source-dims" class="source-dims">640 × 760 px</div>
+                  <div class="source-hint">Drop image or Ctrl+V</div>
+                </div>
+                <input id="file-input" type="file" accept="image/*" hidden />
+              </div>
+            </section>
+
+            <section class="panel-group">
+              <div class="panel-header">
+                <span class="panel-title">Samples</span>
+                <span class="panel-note">Offline</span>
+              </div>
+              <div id="sample-grid" class="sample-grid"></div>
+            </section>
+
+            <section class="panel-group">
+              <div class="panel-header">
+                <span class="panel-title">Presets</span>
+                <button id="reset-all-btn" class="text-btn" type="button" title="Reset all parameters">
+                  Reset
+                </button>
+              </div>
+              <div id="preset-list" class="preset-list"></div>
+            </section>
+          </div>
+        </aside>
+
+        <!-- Center Drafting Stage -->
+        <main id="stage" class="stage" tabindex="0" aria-label="ASCII art canvas">
+          <div id="stage-transform" class="stage-transform">
+            <!-- Artboard Header (Figma-style quiet frame label) -->
+            <div class="artboard-label-row">
+              <span id="artboard-label" class="artboard-label">Studio Portrait</span>
+              <span id="artboard-dims" class="artboard-dims">116 × 66</span>
+            </div>
+
+            <!-- Main Artboard / Terminal Container -->
+            <div id="artboard" class="artboard">
+              <!-- Terminal Window Chrome (shown only in Terminal mode) -->
+              <div class="terminal-bar" aria-hidden="true">
+                <div class="terminal-dots">
+                  <span class="term-dot is-close"></span>
+                  <span class="term-dot is-min"></span>
+                  <span class="term-dot is-max"></span>
+                </div>
+                <div id="terminal-title" class="terminal-title">glyphlab — zsh — 116×66</div>
+                <div class="terminal-spacer"></div>
+              </div>
+
+              <div id="canvas-stack" class="canvas-stack">
+                <canvas id="ascii-canvas" class="ascii-canvas"></canvas>
+                <canvas id="original-canvas" class="original-canvas" aria-hidden="true"></canvas>
+
+                <!-- Draggable Split Comparison Handle -->
+                <div id="compare-divider" class="compare-divider" aria-hidden="true">
+                  <div class="compare-line"></div>
+                  <div class="compare-knob" title="Drag to compare original vs ASCII">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                      <path d="M5.5 4.5L2.5 8L5.5 11.5M10.5 4.5L13.5 8L10.5 11.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Terminal Bottom Command Bar (shown only in Terminal mode) -->
+              <div class="terminal-footer">
+                <div class="terminal-prompt">
+                  <span class="prompt-chevron">$</span>
+                  <span id="terminal-cmd-preview" class="prompt-cmd">printf '%b\n' '\033[38;2;...m'</span>
+                </div>
+                <div class="terminal-footer-actions">
+                  <div class="mini-seg" id="terminal-shell-seg" aria-label="Shell format">
+                    <button type="button" class="mini-seg-btn is-active" data-shell="bash">Bash/Zsh</button>
+                    <button type="button" class="mini-seg-btn" data-shell="ps">PowerShell</button>
+                    <button type="button" class="mini-seg-btn" data-shell="plain">Plain</button>
+                  </div>
+                  <button id="terminal-bar-copy-btn" class="btn btn-primary btn-xs" type="button">
+                    Copy command
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Peek badge (instant visibility when holding Space) -->
+          <div id="peek-pill" class="peek-pill" aria-hidden="true">Original image</div>
+
+          <!-- Floating Bottom Viewport HUD -->
+          <div class="stage-hud" role="toolbar" aria-label="Viewport controls">
+            <button
+              id="hud-peek-btn"
+              class="hud-btn"
+              type="button"
+              title="Hold Space to peek original image"
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M1.8 8C3.2 5 5.4 3.5 8 3.5C10.6 3.5 12.8 5 14.2 8C12.8 11 10.6 12.5 8 12.5C5.4 12.5 3.2 11 1.8 8Z" stroke="currentColor" stroke-width="1.3" />
+                <circle cx="8" cy="8" r="2.1" stroke="currentColor" stroke-width="1.3" />
+              </svg>
+              <span>Peek</span>
+            </button>
+
+            <button
+              id="hud-compare-btn"
+              class="hud-btn"
+              type="button"
+              aria-pressed="false"
+              title="Toggle split before/after comparison (S)"
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="2" y="2.5" width="12" height="11" rx="1.8" stroke="currentColor" stroke-width="1.3" />
+                <path d="M8 1.5V14.5" stroke="currentColor" stroke-width="1.3" />
+              </svg>
+              <span>Compare</span>
+            </button>
+
+            <span class="hud-sep" aria-hidden="true"></span>
+
+            <button id="hud-zoom-out" class="hud-icon-btn" type="button" aria-label="Zoom out" title="Zoom out (-)">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                <path d="M3.5 8H12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+            </button>
+            <button id="hud-zoom-reset" class="hud-zoom-readout" type="button" title="Fit to screen (0)">
+              100%
+            </button>
+            <button id="hud-zoom-in" class="hud-icon-btn" type="button" aria-label="Zoom in" title="Zoom in (+)">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                <path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              </svg>
+            </button>
+
+            <span class="hud-sep" aria-hidden="true"></span>
+
+            <button id="hud-fit-btn" class="hud-btn" type="button" title="Fit artboard to viewport (0)">
+              Fit
+            </button>
+          </div>
+        </main>
+
+        <!-- Right Precision Inspector -->
+        <aside id="right-rail" class="rail rail-right" aria-label="ASCII parameters">
+          <div class="rail-scroll">
+            <!-- Section 1: Glyphs & Density -->
+            <section class="panel-group">
+              <div class="panel-header">
+                <span class="panel-title">Glyphs</span>
+                <span id="render-time" class="panel-metric">4 ms</span>
+              </div>
+
+              <div class="control-block">
+                <label class="control-label" for="charset-select">Character ramp</label>
+                <select id="charset-select" class="select-input">
+                  <option value="smooth">Studio Smooth (68 chars)</option>
+                  <option value="portrait">Portrait Sculpt (20 chars)</option>
+                  <option value="classic">Terminal Classic (10 chars)</option>
+                  <option value="blocks">Unicode Shade (░▒▓█)</option>
+                  <option value="halfblock">Half-Block 2x (▀ Hi-Res)</option>
+                  <option value="geometric">Swiss Minimal</option>
+                  <option value="binary">Binary Matrix</option>
+                  <option value="custom">Custom Charset…</option>
+                </select>
+              </div>
+
+              <div id="custom-chars-wrap" class="control-block is-hidden">
+                <label class="control-label" for="custom-chars-input">Darkest → lightest</label>
+                <input
+                  id="custom-chars-input"
+                  class="text-input mono"
+                  type="text"
+                  value=" .:-=+*#%@"
+                  spellcheck="false"
+                  autocomplete="off"
+                />
+              </div>
+
+              <div class="slider-row" data-key="columns" data-default="112">
+                <div class="slider-meta">
+                  <label class="control-label" for="ctrl-columns">Columns</label>
+                  <span id="val-columns" class="slider-value">112</span>
+                </div>
+                <input id="ctrl-columns" type="range" min="32" max="220" step="2" value="112" />
+              </div>
+
+              <div class="slider-row" data-key="aspectRatio" data-default="0.59">
+                <div class="slider-meta">
+                  <label class="control-label" for="ctrl-aspectRatio">Cell aspect</label>
+                  <span id="val-aspectRatio" class="slider-value">0.59</span>
+                </div>
+                <input id="ctrl-aspectRatio" type="range" min="0.40" max="0.76" step="0.01" value="0.59" />
+              </div>
+            </section>
+
+            <!-- Section 2: Tone, Gradients & Face Clarity -->
+            <section class="panel-group">
+              <div class="panel-header">
+                <span class="panel-title">Tone &amp; face clarity</span>
+              </div>
+
+              <div class="control-block">
+                <span class="control-label">Dithering</span>
+                <div class="seg-grid-4" id="dither-mode-seg" role="radiogroup" aria-label="Dithering algorithm">
+                  <button type="button" class="seg-cell" data-dither="none">Off</button>
+                  <button type="button" class="seg-cell is-active" data-dither="atkinson" title="Preserves highlights & facial structure">Atkinson</button>
+                  <button type="button" class="seg-cell" data-dither="floyd" title="Silky smooth gradients">Floyd</button>
+                  <button type="button" class="seg-cell" data-dither="bayer" title="Crisp ordered halftone">Bayer</button>
+                </div>
+              </div>
+
+              <div class="slider-row" data-key="ditherStrength" data-default="55">
+                <div class="slider-meta">
+                  <label class="control-label" for="ctrl-ditherStrength">Dither strength</label>
+                  <span id="val-ditherStrength" class="slider-value">55%</span>
+                </div>
+                <input id="ctrl-ditherStrength" type="range" min="0" max="100" step="1" value="55" />
+              </div>
+
+              <div class="slider-row" data-key="detailBoost" data-default="30">
+                <div class="slider-meta">
+                  <label class="control-label" for="ctrl-detailBoost">Face / edge detail</label>
+                  <span id="val-detailBoost" class="slider-value">30%</span>
+                </div>
+                <input id="ctrl-detailBoost" type="range" min="0" max="100" step="1" value="30" />
+              </div>
+
+              <div class="slider-row" data-key="contrast" data-default="12">
+                <div class="slider-meta">
+                  <label class="control-label" for="ctrl-contrast">Contrast</label>
+                  <span id="val-contrast" class="slider-value">+12</span>
+                </div>
+                <input id="ctrl-contrast" type="range" min="-60" max="80" step="1" value="12" />
+              </div>
+
+              <div class="slider-row" data-key="brightness" data-default="0">
+                <div class="slider-meta">
+                  <label class="control-label" for="ctrl-brightness">Brightness</label>
+                  <span id="val-brightness" class="slider-value">0</span>
+                </div>
+                <input id="ctrl-brightness" type="range" min="-60" max="60" step="1" value="0" />
+              </div>
+
+              <div class="slider-row" data-key="gamma" data-default="1.0">
+                <div class="slider-meta">
+                  <label class="control-label" for="ctrl-gamma">Midtone gamma</label>
+                  <span id="val-gamma" class="slider-value">1.00</span>
+                </div>
+                <input id="ctrl-gamma" type="range" min="0.4" max="2.2" step="0.02" value="1.0" />
+              </div>
+
+              <div class="slider-row" data-key="saturation" data-default="112">
+                <div class="slider-meta">
+                  <label class="control-label" for="ctrl-saturation">Saturation</label>
+                  <span id="val-saturation" class="slider-value">112%</span>
+                </div>
+                <input id="ctrl-saturation" type="range" min="0" max="200" step="2" value="112" />
+              </div>
+
+              <div class="slider-row" data-key="blackFloor" data-default="4">
+                <div class="slider-meta">
+                  <label class="control-label" for="ctrl-blackFloor">Shadow clean-up</label>
+                  <span id="val-blackFloor" class="slider-value">4%</span>
+                </div>
+                <input id="ctrl-blackFloor" type="range" min="0" max="30" step="1" value="4" />
+              </div>
+
+              <div class="toggle-row">
+                <label class="control-label" for="ctrl-invert">Invert polarity</label>
+                <label class="switch">
+                  <input id="ctrl-invert" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            </section>
+
+            <!-- Section 3: Color & Typography -->
+            <section class="panel-group">
+              <div class="panel-header">
+                <span class="panel-title">Color &amp; typography</span>
+              </div>
+
+              <div id="theme-swatches" class="theme-grid" role="radiogroup" aria-label="Color theme"></div>
+
+              <div id="custom-colors-row" class="color-pickers is-hidden">
+                <label class="color-chip">
+                  <input id="ctrl-customFg" type="color" value="#f4f4f6" />
+                  <span>Ink</span>
+                </label>
+                <label class="color-chip">
+                  <input id="ctrl-customBg" type="color" value="#0b0b0e" />
+                  <span>Canvas</span>
+                </label>
+              </div>
+
+              <div class="slider-row" data-key="fontSize" data-default="10">
+                <div class="slider-meta">
+                  <label class="control-label" for="ctrl-fontSize">Font size</label>
+                  <span id="val-fontSize" class="slider-value">10.0 px</span>
+                </div>
+                <input id="ctrl-fontSize" type="range" min="6" max="18" step="0.5" value="10" />
+              </div>
+
+              <div class="slider-row" data-key="lineHeight" data-default="1.02">
+                <div class="slider-meta">
+                  <label class="control-label" for="ctrl-lineHeight">Line height</label>
+                  <span id="val-lineHeight" class="slider-value">1.02</span>
+                </div>
+                <input id="ctrl-lineHeight" type="range" min="0.85" max="1.35" step="0.01" value="1.02" />
+              </div>
+
+              <div class="toggle-row">
+                <label class="control-label" for="ctrl-colorBoost">Terminal legibility lift</label>
+                <label class="switch">
+                  <input id="ctrl-colorBoost" type="checkbox" checked />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            </section>
+          </div>
+        </aside>
+      </div>
+
+      <!-- Full-window Drag & Drop Overlay -->
+      <div id="drop-overlay" class="drop-overlay" aria-hidden="true">
+        <div class="drop-overlay-card">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 16V6M12 6L8 10M12 6L16 10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M4 16.5V18C4 19.1 4.9 20 6 20H18C19.1 20 20 19.1 20 18V16.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+          <div class="drop-overlay-title">Drop image onto canvas</div>
+          <div class="drop-overlay-sub">PNG, JPG, WebP, or GIF — processed locally</div>
+        </div>
+      </div>
+
+      <!-- Toast Feedback -->
+      <div id="toast-region" class="toast-region" role="status" aria-live="polite"></div>
+    </div>
+
+    <script type="module" src="./src/app.js"></script>
+  </body>
+</html>
