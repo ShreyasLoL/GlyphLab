@@ -6,9 +6,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import zlib from "node:zlib";
 import { CHARSETS, COLOR_THEMES, DEFAULT_SETTINGS, PRESETS } from "../src/presets.js";
-import { generateAsciiFrame } from "../src/engine.js";
+import { generateAsciiFrame, renderFrameToCanvas } from "../src/engine.js";
 import { sanitizeSettings } from "../src/storage.js";
 import {
+  exportAnsWithRunner,
   frameToAnsi,
   frameToBashCommand,
   frameToHtml,
@@ -63,15 +64,15 @@ function makeSettings(patch = {}) {
 }
 
 function stripAnsi(str) {
-  // Strip CSI SGR escape sequences
-  return str.replace(/\x1b\[[0-9;]*m/g, "");
+  // Strip all CSI escape sequences (SGR colors + DEC private modes like DECAWM ?7l/?7h)
+  return str.replace(/\x1b\[[?0-9;]*[a-zA-Z]/g, "");
 }
 
 function assertValidFrameStructure(frame, label) {
   assert.ok(frame && typeof frame === "object", `${label}: frame must be an object`);
-  assert.ok(Number.isFinite(frame.cols) && frame.cols >= 1, `${label}: finite cols >= 1, got ${frame.cols}`);
+  assert.ok(Number.isFinite(frame.cols) && frame.cols >= 1 && frame.cols <= 1000, `${label}: finite cols in [1, 1000], got ${frame.cols}`);
   assert.ok(Number.isFinite(frame.rows) && frame.rows >= 1, `${label}: finite rows >= 1, got ${frame.rows}`);
-  assert.ok(frame.rows <= 420, `${label}: rows should be clamped <= 420, got ${frame.rows}`);
+  assert.ok(frame.rows <= 800, `${label}: rows should be clamped <= 800, got ${frame.rows}`);
 
   if (frame.isHalfBlock) {
     const subLen = frame.cols * frame.rows * 2;
@@ -99,9 +100,17 @@ function assertValidFrameStructure(frame, label) {
 }
 
 function runShell(exe, psCmd) {
-  const res = spawnSync(exe, ["-NoProfile", "-NonInteractive", "-Command", psCmd], {
+  // Windows CreateProcess limits command-line arguments to 32,767 chars (ENAMETOOLONG).
+  // For large UHD single-line commands (>28 KB), feed via stdin (`-Command -`), matching
+  // interactive terminal paste in both PowerShell 7 (pwsh) and Windows PowerShell 5.1.
+  const useStdin = psCmd.length > 28000;
+  const args = useStdin
+    ? ["-NoProfile", "-NonInteractive", "-Command", "-"]
+    : ["-NoProfile", "-NonInteractive", "-Command", psCmd];
+  const res = spawnSync(exe, args, {
     encoding: "utf8",
-    maxBuffer: 32 * 1024 * 1024,
+    input: useStdin ? `${psCmd}\n` : undefined,
+    maxBuffer: 64 * 1024 * 1024,
     windowsHide: true,
   });
   if (res.error) {
@@ -181,7 +190,7 @@ await test("Ultra-wide 20:1 panorama (2000x100) and ultra-tall 1:5 screenshot (2
 
     const fTall = generateAsciiFrame(tall, makeSettings({ charsetId, columns: 480 }));
     assertValidFrameStructure(fTall, `tall:${charsetId}`);
-    assert.ok(fTall.rows <= 420, `tall 480-col rows clamped <= 420, got ${fTall.rows}`);
+    assert.ok(fTall.rows <= 800, `tall 480-col rows clamped <= 800, got ${fTall.rows}`);
   }
 });
 
@@ -392,6 +401,8 @@ await test("Fast preview overrideColumns option & curated presets", () => {
   assert.ok(CHARSETS.shape95 && CHARSETS.shape95.isShapeMatch, "CHARSETS.shape95 must exist with isShapeMatch=true");
   assert.ok(CHARSETS.unicodeMax, "CHARSETS.unicodeMax must exist");
   const presetIds = new Set(PRESETS.map((p) => p.id));
+  assert.ok(presetIds.has("max-browser"), "PRESETS must include max-browser");
+  assert.ok(presetIds.has("max-powershell"), "PRESETS must include max-powershell");
   assert.ok(presetIds.has("terminal-uhd"), "PRESETS must include terminal-uhd");
   assert.ok(presetIds.has("braille-hd"), "PRESETS must include braille-hd");
   assert.ok(presetIds.has("shape-95"), "PRESETS must include shape-95");
@@ -401,6 +412,8 @@ await test("Fast preview overrideColumns option & curated presets", () => {
     const clean = sanitizeSettings({ charsetId: id }, DEFAULT_SETTINGS);
     assert.equal(clean.charsetId, id, `sanitizeSettings must preserve charsetId="${id}"`);
   }
+  assert.equal(sanitizeSettings({ columns: 1000 }, DEFAULT_SETTINGS).columns, 1000, "sanitizeSettings must preserve columns=1000");
+  assert.equal(sanitizeSettings({ columns: 2500 }, DEFAULT_SETTINGS).columns, 1000, "sanitizeSettings must clamp columns > 1000 to 1000");
 });
 
 await test("full95: exact 95 unique printable ASCII chars (32..126) & works across all themes", () => {
@@ -685,6 +698,242 @@ await test("frameToPowerShellCommand live execution in BOTH PowerShell 7 (pwsh) 
         `${tc.name} in ${exe}: stripped stdout text mismatch (expected len=${expectedStripped.length}, got len=${actualStripped.length})`
       );
     }
+  }
+});
+
+// ============================================================================
+// 4. MAX RESOLUTION (1000-COL, DECAWM, ADAPTIVE COMPRESSION, 16K EXPORT CAP)
+// ============================================================================
+console.log("\n[4] Max Resolution (1000-Col, DECAWM, Adaptive Compression, 16K Export Cap)");
+
+await test("1000-col Standard ASCII, 1000-col Half-Block 2x (1000x1400+ px), and max-browser / max-powershell presets", () => {
+  // Portrait aspect matching Studio Portrait (640x760 -> 1000 * 1.1875 * 0.59 = 701 rows -> 1000x1402 half-block px)
+  const portraitSrc = makeSrc(640, 760, (x, y, w, h) => {
+    const dx = (x - w * 0.5) / (w * 0.45);
+    const dy = (y - h * 0.46) / (h * 0.42);
+    const d = Math.hypot(dx, dy);
+    const lum = Math.max(0, Math.min(255, Math.round((1 - d * 0.65) * 240)));
+    return [lum, Math.round(lum * 0.85), Math.min(255, Math.round(lum * 0.72 + 40)), 255];
+  });
+  // Ultra-tall 1:3 portrait to verify rows clamp cleanly to <= 800 even at 1000 cols
+  const tallSrc = makeSrc(300, 900, (x, y, w, h) => [
+    Math.round((x / w) * 255),
+    Math.round((y / h) * 255),
+    160,
+    255,
+  ]);
+
+  const t0 = performance.now();
+  const fAscii1000 = generateAsciiFrame(portraitSrc, makeSettings({ charsetId: "smooth", columns: 1000 }));
+  const tAsciiMs = performance.now() - t0;
+  assertValidFrameStructure(fAscii1000, "1000c:smooth");
+  assert.equal(fAscii1000.cols, 1000, "1000-col ASCII should produce exact 1000 cols");
+  assert.ok(fAscii1000.rows >= 650 && fAscii1000.rows <= 800, `1000c portrait rows expected in [650,800], got ${fAscii1000.rows}`);
+
+  const t1 = performance.now();
+  const fHalf1000 = generateAsciiFrame(portraitSrc, makeSettings({ charsetId: "halfblock", columns: 1000 }));
+  const tHalfMs = performance.now() - t1;
+  assertValidFrameStructure(fHalf1000, "1000c:halfblock");
+  assert.equal(fHalf1000.cols, 1000, "1000-col Half-Block should produce exact 1000 cols");
+  const effHeight = fHalf1000.sampleRows || fHalf1000.rows * 2;
+  assert.ok(effHeight >= 1400, `1000-col Half-Block portrait must exceed 1400 effective vertical pixels, got ${effHeight}`);
+  assert.ok(fHalf1000.rows <= 800, `1000-col Half-Block rows clamped <= 800, got ${fHalf1000.rows}`);
+
+  // Clamp enforcement: columns > 1000 and ultra-tall rows > 800
+  const fClamped = generateAsciiFrame(tallSrc, makeSettings({ charsetId: "classic", columns: 1400 }));
+  assertValidFrameStructure(fClamped, "1400c:clamped");
+  assert.equal(fClamped.cols, 1000, "columns > 1000 must clamp to 1000");
+  assert.equal(fClamped.rows, 800, "ultra-tall 1000-col rows must clamp cleanly to 800");
+
+  // Curated max-browser & max-powershell presets
+  const maxBrowserPreset = PRESETS.find((p) => p.id === "max-browser");
+  const maxPsPreset = PRESETS.find((p) => p.id === "max-powershell");
+  assert.ok(maxBrowserPreset, "max-browser preset must exist");
+  assert.ok(maxPsPreset, "max-powershell preset must exist");
+
+  const fMaxBrowser = generateAsciiFrame(portraitSrc, makeSettings(maxBrowserPreset.patch));
+  assertValidFrameStructure(fMaxBrowser, "preset:max-browser");
+  assert.equal(fMaxBrowser.cols, 800, "max-browser preset must render 800 cols");
+
+  const fMaxPs = generateAsciiFrame(portraitSrc, makeSettings(maxPsPreset.patch));
+  assertValidFrameStructure(fMaxPs, "preset:max-powershell");
+  assert.equal(fMaxPs.cols, 400, "max-powershell preset must render 400 cols");
+  assert.equal(fMaxPs.isHalfBlock, true, "max-powershell preset must use Half-Block 2x");
+  assert.ok((fMaxPs.sampleRows || fMaxPs.rows * 2) >= 540, `max-powershell effective height >= 540, got ${fMaxPs.sampleRows || fMaxPs.rows * 2}`);
+
+  console.log(
+    `        [1000-col] smooth=${fAscii1000.cols}x${fAscii1000.rows} (${tAsciiMs.toFixed(1)}ms), halfblock=${fHalf1000.cols}x${effHeight}px (${tHalfMs.toFixed(1)}ms), max-browser=${fMaxBrowser.cols}x${fMaxBrowser.rows}, max-powershell=${fMaxPs.cols}x${fMaxPs.rows * 2}px`
+  );
+});
+
+await test("16K PNG export backing cap (maxBacking=16000) vs 8192 live preview cap + run-batching", () => {
+  const portraitSrc = makeSrc(320, 380, (x, y, w, h) => [
+    Math.round((x / w) * 200) & 0xf0,
+    Math.round((y / h) * 200) & 0xf0,
+    128,
+    255,
+  ]);
+  const settings = makeSettings({ charsetId: "smooth", columns: 1000, fontSize: 10, lineHeight: 1.02, letterSpacing: 0 });
+  const frame = generateAsciiFrame(portraitSrc, settings);
+
+  function makeMockCanvas() {
+    let fillRectCalls = 0;
+    let fillTextCalls = 0;
+    const ctx = {
+      save() {},
+      restore() {},
+      scale() {},
+      clip() {},
+      setTransform() {},
+      clearRect() {},
+      fillRect() { fillRectCalls++; },
+      fillText() { fillTextCalls++; },
+      beginPath() {},
+      closePath() {},
+      moveTo() {},
+      lineTo() {},
+      quadraticCurveTo() {},
+      arc() {},
+      fill() {},
+      measureText: () => ({ width: 6 }),
+      font: "",
+      fillStyle: "",
+      textBaseline: "",
+      textAlign: "",
+    };
+    return {
+      width: 0,
+      height: 0,
+      style: {},
+      getContext: () => ctx,
+      getStats: () => ({ fillRectCalls, fillTextCalls }),
+    };
+  }
+
+  // Live preview default maxBacking = 8192
+  const liveCanvas = makeMockCanvas();
+  const liveLayout = renderFrameToCanvas(liveCanvas, frame, settings, { scale: 2 });
+  assert.ok(Number.isFinite(liveCanvas.width) && Number.isFinite(liveCanvas.height), "live canvas dims finite");
+  assert.equal(Math.max(liveCanvas.width, liveCanvas.height), 8192, `live preview backing should clamp to 8192px, got ${liveCanvas.width}x${liveCanvas.height}`);
+  assert.ok(liveLayout.artW > 0 && liveLayout.artH > 0, "liveLayout artW/artH > 0");
+  // Verify colored fillText run-batching reduces calls well below cols*rows
+  const liveStats = liveCanvas.getStats();
+  assert.ok(liveStats.fillTextCalls < frame.cols * frame.rows * 0.6, `Expected fillText run-batching <60% of cells, got ${liveStats.fillTextCalls} vs ${frame.cols * frame.rows}`);
+
+  // 16K export maxBacking = 16000 at 8x
+  const exportCanvas = makeMockCanvas();
+  renderFrameToCanvas(exportCanvas, frame, settings, { scale: 8, padding: 28, maxBacking: 16000 });
+  assert.equal(Math.max(exportCanvas.width, exportCanvas.height), 16000, `16K export backing should clamp to exact 16000px, got ${exportCanvas.width}x${exportCanvas.height}`);
+  assert.ok(exportCanvas.width <= 16384 && exportCanvas.height <= 16384, "16K backing stays inside Chrome 16,384px limit");
+
+  // Half-Block 2x fillRect run-batching check
+  const hbSettings = makeSettings({ charsetId: "halfblock", columns: 400, ditherMode: "none" });
+  const hbFrame = generateAsciiFrame(portraitSrc, hbSettings);
+  const hbCanvas = makeMockCanvas();
+  renderFrameToCanvas(hbCanvas, hbFrame, hbSettings, { scale: 2 });
+  const hbStats = hbCanvas.getStats();
+  const totalSubPixels = hbFrame.cols * hbFrame.rows * 2;
+  assert.ok(hbStats.fillRectCalls < totalSubPixels * 0.5, `Expected Half-Block fillRect batching <50% of subpixels, got ${hbStats.fillRectCalls} vs ${totalSubPixels}`);
+});
+
+await test("DECAWM no-wrap guard (?7l/?7h), exportAnsWithRunner, and live pwsh + powershell 5.1 at 400c Half-Block & 600c ASCII", async () => {
+  // Narrow <=120 cols should omit DECAWM by default
+  const narrowFrame = generateAsciiFrame(testCard, makeSettings({ charsetId: "classic", columns: 100 }));
+  const narrowAnsi = frameToAnsi(narrowFrame, "\x1b");
+  assert.ok(!narrowAnsi.includes("\x1b[?7l") && !narrowAnsi.includes("\x1b[?7h"), "cols<=120 should omit DECAWM by default");
+
+  // Wide >120 cols should emit DECAWM unless noWrapGuard: false
+  const wideFrame = generateAsciiFrame(testCard, makeSettings({ charsetId: "classic", columns: 200 }));
+  const wideAnsi = frameToAnsi(wideFrame, "\x1b");
+  assert.ok(wideAnsi.startsWith("\x1b[?7l") && wideAnsi.endsWith("\x1b[?7h"), "cols>120 must wrap in DECAWM ?7l / ?7h");
+  const wideNoGuard = frameToAnsi(wideFrame, "\x1b", { noWrapGuard: false });
+  assert.ok(!wideNoGuard.includes("\x1b[?7l") && !wideNoGuard.includes("\x1b[?7h"), "noWrapGuard:false must omit DECAWM");
+
+  // exportAnsWithRunner helper check on 400c Max PowerShell preset
+  const maxPsPreset = PRESETS.find((p) => p.id === "max-powershell");
+  const f400Hb = generateAsciiFrame(testCard, makeSettings(maxPsPreset.patch));
+  const ansPkg = exportAnsWithRunner(f400Hb, { filename: "Studio Portrait" });
+  assert.equal(ansPkg.filename, "Studio-Portrait.ans");
+  assert.ok(ansPkg.bytes > 1000, "exportAnsWithRunner bytes > 1000");
+  assert.ok(ansPkg.content.startsWith("\x1b[?7l") && ansPkg.content.includes("\x1b[?7h"), ".ans content must include DECAWM guards");
+  assert.ok(ansPkg.psRunner.includes("Get-Content -Raw"), "exportAnsWithRunner psRunner uses Get-Content -Raw");
+  assert.ok(ansPkg.bashRunner.includes("cat "), "exportAnsWithRunner bashRunner uses cat");
+
+  // Live PowerShell 7 (pwsh) + Windows PowerShell 5.1 (powershell) verification on:
+  // 1) 400-col max-powershell Half-Block 2x frame
+  // 2) 600-col Standard ASCII frame
+  const f600Ascii = generateAsciiFrame(testCard, makeSettings({ charsetId: "smooth", columns: 600 }));
+  const liveCases = [
+    { name: "MaxPowerShell-400-HalfBlock", frame: f400Hb },
+    { name: "ASCII-600-Smooth", frame: f600Ascii },
+  ];
+
+  for (const tc of liveCases) {
+    const expectedAnsi = frameToAnsi(tc.frame, "\x1b") + "\n";
+    const expectedStripped = stripAnsi(expectedAnsi);
+    const psCmd = await frameToPowerShellCommand(tc.frame);
+    assert.ok(!psCmd.includes("\n") && !psCmd.includes("\r"), `${tc.name}: PS command single-line`);
+
+    for (const exe of ["pwsh", "powershell"]) {
+      const res = runShell(exe, psCmd);
+      assert.equal(res.status, 0, `${tc.name} in ${exe}: exit code ${res.status}, stderr: ${res.stderr}`);
+      assert.ok(res.stdout.includes("\x1b[?7l"), `${tc.name} in ${exe}: stdout must emit DECAWM disable \\x1b[?7l`);
+      assert.ok(res.stdout.includes("\x1b[?7h"), `${tc.name} in ${exe}: stdout must emit DECAWM restore \\x1b[?7h`);
+
+      const actualNormalized = res.stdout.replace(/\r\n/g, "\n");
+      const actualStripped = stripAnsi(actualNormalized);
+      assert.equal(
+        actualStripped,
+        expectedStripped,
+        `${tc.name} in ${exe}: stripped text mismatch (expected=${expectedStripped.length}, got=${actualStripped.length})`
+      );
+    }
+    console.log(
+      `        [${tc.name}] ${tc.frame.cols}x${tc.frame.rows}, psCmd=${(psCmd.length / 1024).toFixed(1)} KB, pwsh+powershell exit 0 + DECAWM + exact text OK`
+    );
+  }
+});
+
+await test("Adaptive colorMergeDelta drastically compresses 400-col Half-Block and 800-col Smooth UHD terminal commands", async () => {
+  const uhdGrad = makeSrc(960, 240, (x, y, w, h) => [
+    Math.round((x / w) * 255),
+    Math.round((y / h) * 200 + 30),
+    Math.round(((w - x) / w) * 255),
+    255,
+  ]);
+
+  const cases = [
+    { name: "400c-HalfBlock", patch: { charsetId: "halfblock", columns: 400, ditherMode: "none" } },
+    { name: "800c-Smooth", patch: { charsetId: "smooth", columns: 800, ditherMode: "none" } },
+  ];
+
+  for (const tc of cases) {
+    const f = generateAsciiFrame(uhdGrad, makeSettings(tc.patch));
+    const psRaw = await frameToPowerShellCommand(f, { colorMergeDelta: 0 });
+    const psAuto = await frameToPowerShellCommand(f);
+    const bashRaw = await frameToBashCommand(f, { colorMergeDelta: 0 });
+    const bashAuto = await frameToBashCommand(f);
+
+    const psSavings = 1 - psAuto.length / psRaw.length;
+    const bashSavings = 1 - bashAuto.length / bashRaw.length;
+
+    console.log(
+      `        [${tc.name}] PS: ${(psRaw.length / 1024).toFixed(1)}KB -> ${(psAuto.length / 1024).toFixed(1)}KB (${(psSavings * 100).toFixed(1)}% saved) | Bash: ${(bashRaw.length / 1024).toFixed(1)}KB -> ${(bashAuto.length / 1024).toFixed(1)}KB (${(bashSavings * 100).toFixed(1)}% saved)`
+    );
+
+    assert.ok(
+      psAuto.length < psRaw.length * 0.5,
+      `${tc.name}: adaptive PS command must compress >50% vs delta=0, got ${(psSavings * 100).toFixed(1)}%`
+    );
+    assert.ok(
+      bashAuto.length < bashRaw.length * 0.5,
+      `${tc.name}: adaptive Bash command must compress >50% vs delta=0, got ${(bashSavings * 100).toFixed(1)}%`
+    );
+
+    // Verify exact stripped text fidelity between delta=0 and adaptive auto-merged ANSI
+    const ansiRaw = frameToAnsi(f, "\x1b", { colorMergeDelta: 0 });
+    const ansiMerged = frameToAnsi(f, "\x1b", { colorMergeDelta: f.cols > 700 ? 26 : 16 });
+    assert.equal(stripAnsi(ansiMerged), stripAnsi(ansiRaw), `${tc.name}: stripped text must match identically`);
   }
 });
 

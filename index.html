@@ -138,7 +138,7 @@
                     <button type="button" class="mini-seg-btn" data-scale="1">1x</button>
                     <button type="button" class="mini-seg-btn is-active" data-scale="2">2x</button>
                     <button type="button" class="mini-seg-btn" data-scale="4">4x</button>
-                    <button type="button" class="mini-seg-btn" data-scale="6">6x</button>
+                    <button type="button" class="mini-seg-btn" data-scale="8">8x</button>
                   </div>
                 </div>
                 <label class="popover-check">
@@ -482,6 +482,18 @@
                   <button type="button" class="mini-seg-btn is-active" data-width="match" title="Copy at full canvas column width">Match UHD</button>
                   <button type="button" class="mini-seg-btn" data-width="fit" title="Auto-fit terminal output to 100 columns">Fit 100c</button>
                 </div>
+                <button
+                  id="terminal-bar-ans-btn"
+                  class="btn btn-secondary btn-xs btn-dock-ans-fixed"
+                  type="button"
+                  title="Zero-lag 1000-col PowerShell: Get-Content -Raw file.ans"
+                >
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M8 2.5V10.5M8 10.5L5 7.5M8 10.5L11 7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M3 12.8H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                  </svg>
+                  <span class="btn-label">Save .ans</span>
+                </button>
                 <button id="terminal-bar-copy-btn" class="btn btn-primary btn-xs btn-dock-copy-fixed" type="button">
                   <span class="btn-label">Copy command</span>
                 </button>
@@ -608,13 +620,13 @@
                   <label class="control-label" for="ctrl-columns">Columns</label>
                   <span id="val-columns" class="slider-value">112</span>
                 </div>
-                <input id="ctrl-columns" type="range" min="32" max="480" step="2" value="112" />
+                <input id="ctrl-columns" type="range" min="32" max="1000" step="2" value="112" />
                 <div class="quick-pills" id="columns-quick-pills" aria-label="Quick resolution">
-                  <button type="button" class="quick-pill" data-cols="80">80</button>
-                  <button type="button" class="quick-pill" data-cols="140">140</button>
+                  <button type="button" class="quick-pill" data-cols="100">100</button>
                   <button type="button" class="quick-pill" data-cols="240">240</button>
-                  <button type="button" class="quick-pill" data-cols="360">360</button>
-                  <button type="button" class="quick-pill" data-cols="480">480 HD</button>
+                  <button type="button" class="quick-pill" data-cols="480">480</button>
+                  <button type="button" class="quick-pill" data-cols="720">720</button>
+                  <button type="button" class="quick-pill quick-pill-max" data-cols="1000">1000 MAX</button>
                 </div>
               </div>
 

@@ -20,9 +20,9 @@ const BRAILLE_BITS = [
 ];
 
 const ALPHA_CUTOFF = 0.08;
-const MAX_ROWS = 420;
+const MAX_ROWS = 800;
 const MIN_ROWS = 1;
-const MAX_COLS = 480;
+const MAX_COLS = 1000;
 const MIN_COLS = 1;
 
 // Cache of optically sorted character ramps measured against active monospace font
@@ -447,7 +447,7 @@ export function rgbToHex(r, g, b) {
  * Extracts raw RGBA ImageData from any HTMLImageElement / HTMLCanvasElement,
  * capped cleanly at maxDim to keep box-averaging fast and memory-light.
  */
-export function extractSourcePixels(source, maxDim = 2048) {
+export function extractSourcePixels(source, maxDim = 4096) {
   const rawW = Number(source?.naturalWidth || source?.videoWidth || source?.width || 1);
   const rawH = Number(source?.naturalHeight || source?.videoHeight || source?.height || 1);
   const natW = Number.isFinite(rawW) && rawW > 0 ? Math.max(1, Math.round(rawW)) : 1;
@@ -1571,6 +1571,7 @@ export function renderFrameToCanvas(canvas, frame, settings, options = {}) {
     transparentBg = settings.transparentBg,
     terminalChrome = false,
     title = "glyphlab — zsh",
+    maxBacking = 8192,
   } = options;
 
   const fontSize = settings.fontSize;
@@ -1591,8 +1592,8 @@ export function renderFrameToCanvas(canvas, frame, settings, options = {}) {
   const cssW = artW + padX * 2;
   const cssH = artH + padY * 2 + chromeH + footerH;
 
-  // Safely clamp backing store within browser 2D canvas hardware limit (12,000px = 12K)
-  const MAX_BACKING = 12000;
+  // Safely clamp backing store (default 8192px live preview; 16000px for 16K PNG export)
+  const MAX_BACKING = Math.max(256, Number(maxBacking) || 8192);
   const effectiveScale = Math.min(scale, MAX_BACKING / Math.max(1, cssW, cssH));
 
   canvas.width = Math.max(1, Math.round(cssW * effectiveScale));
@@ -1652,32 +1653,49 @@ export function renderFrameToCanvas(canvas, frame, settings, options = {}) {
 
   if (frame.isHalfBlock) {
     const subH = lineHeightPx / 2;
-    const cellW = charAdvance + 0.35; // overlap 0.35px to avoid hairline subpixel seams
+    const drawH = subH + 0.35; // overlap 0.35px to avoid hairline subpixel seams
     const hasTopA = Boolean(frame.topA);
-    for (let y = 0; y < frame.rows; y++) {
-      const topRow = y * 2 * frame.cols;
-      const botRow = (y * 2 + 1) * frame.cols;
-      const py = originY + y * lineHeightPx;
-      for (let x = 0; x < frame.cols; x++) {
-        const px = originX + x * charAdvance;
-        const ti = topRow + x;
-        const bi = botRow + x;
-        const ta = hasTopA ? frame.topA[ti] : 255;
-        if (ta >= 20) {
-          ctx.fillStyle =
-            ta < 255
-              ? `rgba(${frame.topR[ti]},${frame.topG[ti]},${frame.topB[ti]},${(ta / 255).toFixed(3)})`
-              : `rgb(${frame.topR[ti]},${frame.topG[ti]},${frame.topB[ti]})`;
-          ctx.fillRect(px, py, cellW, subH + 0.35);
+    const sampleRows = frame.sampleRows || frame.rows * 2;
+    const topR = frame.topR;
+    const topG = frame.topG;
+    const topB = frame.topB;
+    const topA = frame.topA;
+    const cols = frame.cols;
+
+    for (let sy = 0; sy < sampleRows; sy++) {
+      const rowOff = sy * cols;
+      const py = originY + (sy >> 1) * lineHeightPx + ((sy & 1) ? subH : 0);
+      let x = 0;
+      while (x < cols) {
+        const i = rowOff + x;
+        const a = hasTopA ? topA[i] : 255;
+        if (a < 20) {
+          x++;
+          continue;
         }
-        const ba = hasTopA ? frame.topA[bi] : 255;
-        if (ba >= 20) {
-          ctx.fillStyle =
-            ba < 255
-              ? `rgba(${frame.topR[bi]},${frame.topG[bi]},${frame.topB[bi]},${(ba / 255).toFixed(3)})`
-              : `rgb(${frame.topR[bi]},${frame.topG[bi]},${frame.topB[bi]})`;
-          ctx.fillRect(px, py + subH, cellW, subH + 0.35);
+        const r = topR[i];
+        const g = topG[i];
+        const b = topB[i];
+        const runStart = x;
+        x++;
+        while (x < cols) {
+          const ni = rowOff + x;
+          const na = hasTopA ? topA[ni] : 255;
+          if (na !== a || topR[ni] !== r || topG[ni] !== g || topB[ni] !== b) {
+            break;
+          }
+          x++;
         }
+        ctx.fillStyle =
+          a < 255
+            ? `rgba(${r},${g},${b},${(a / 255).toFixed(3)})`
+            : `rgb(${r},${g},${b})`;
+        ctx.fillRect(
+          originX + runStart * charAdvance,
+          py,
+          (x - runStart) * charAdvance + 0.35,
+          drawH
+        );
       }
     }
   } else {
@@ -1701,19 +1719,103 @@ export function renderFrameToCanvas(canvas, frame, settings, options = {}) {
       }
     } else if (frame.theme.mode === "monochrome") {
       ctx.fillStyle = frame.theme.fg;
+      const cols = frame.cols;
+      const chars = frame.chars;
+      if (settings.letterSpacing === 0) {
+        for (let y = 0; y < frame.rows; y++) {
+          const rowStart = y * cols;
+          const py = originY + y * lineHeightPx;
+          let x = 0;
+          while (x < cols) {
+            const idx = rowStart + x;
+            if (alphaMask && alphaMask[idx] === 0) {
+              x++;
+              continue;
+            }
+            const ch = chars[idx];
+            if (ch === " " || ch === "\u2800") {
+              x++;
+              continue;
+            }
+            const runStart = x;
+            let runStr = ch;
+            x++;
+            while (x < cols) {
+              const ni = rowStart + x;
+              if (alphaMask && alphaMask[ni] === 0) break;
+              const nch = chars[ni];
+              if (nch === " " || nch === "\u2800") break;
+              runStr += nch;
+              x++;
+            }
+            ctx.fillText(runStr, originX + runStart * charAdvance, py);
+          }
+        }
+      } else {
+        for (let y = 0; y < frame.rows; y++) {
+          const rowStart = y * cols;
+          const py = originY + y * lineHeightPx;
+          for (let x = 0; x < cols; x++) {
+            const idx = rowStart + x;
+            if (alphaMask && alphaMask[idx] === 0) continue;
+            const ch = chars[idx];
+            if (ch === " " || ch === "\u2800") continue;
+            ctx.fillText(ch, originX + x * charAdvance, py);
+          }
+        }
+      }
+    } else if (settings.letterSpacing === 0) {
+      // Colored run-batched path: batch consecutive non-space glyphs with identical RGB
+      const fgR = frame.fgR;
+      const fgG = frame.fgG;
+      const fgB = frame.fgB;
+      const chars = frame.chars;
+      const cols = frame.cols;
+      let lastR = -1;
+      let lastG = -1;
+      let lastB = -1;
+
       for (let y = 0; y < frame.rows; y++) {
-        const rowStart = y * frame.cols;
+        const rowStart = y * cols;
         const py = originY + y * lineHeightPx;
-        for (let x = 0; x < frame.cols; x++) {
-          const idx = rowStart + x;
-          if (alphaMask && alphaMask[idx] === 0) continue;
-          const ch = frame.chars[idx];
-          if (ch === " " || ch === "\u2800") continue;
-          ctx.fillText(ch, originX + x * charAdvance, py);
+        let x = 0;
+        while (x < cols) {
+          const i = rowStart + x;
+          if (alphaMask && alphaMask[i] === 0) {
+            x++;
+            continue;
+          }
+          const ch = chars[i];
+          if (ch === " " || ch === "\u2800") {
+            x++;
+            continue;
+          }
+          const r = fgR[i];
+          const g = fgG[i];
+          const b = fgB[i];
+          const runStart = x;
+          let runStr = ch;
+          x++;
+          while (x < cols) {
+            const ni = rowStart + x;
+            if (alphaMask && alphaMask[ni] === 0) break;
+            const nch = chars[ni];
+            if (nch === " " || nch === "\u2800") break;
+            if (fgR[ni] !== r || fgG[ni] !== g || fgB[ni] !== b) break;
+            runStr += nch;
+            x++;
+          }
+          if (r !== lastR || g !== lastG || b !== lastB) {
+            ctx.fillStyle = `rgb(${r},${g},${b})`;
+            lastR = r;
+            lastG = g;
+            lastB = b;
+          }
+          ctx.fillText(runStr, originX + runStart * charAdvance, py);
         }
       }
     } else {
-      // Colored per-glyph path with run batching for identical RGB neighbors
+      // Colored per-glyph path when letterSpacing !== 0
       let lastColor = "";
       for (let y = 0; y < frame.rows; y++) {
         const rowStart = y * frame.cols;

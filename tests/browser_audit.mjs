@@ -14,7 +14,7 @@ const CHROME_PATH = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
 const TARGET_URL = process.env.GLYPHLAB_URL || "http://localhost:4173/";
 const SCREENSHOT_DIR =
   process.env.SCREENSHOT_DIR ||
-  "C:\\Users\\Shreyas\\.gemini\\antigravity\\brain\\5f534f5d-76c9-4080-8bd5-9a0c554b3965";
+  "C:\\Users\\Shreyas\\.gemini\\antigravity\\brain\\f31ccc65-f667-4b15-bc41-ab957e20f50b";
 const CDP_PORT = 9222 + Math.floor(Math.random() * 400);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -256,6 +256,7 @@ async function main() {
           return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
         };
         const dock = document.getElementById("terminal-dock");
+        const ansBtn = document.getElementById("terminal-bar-ans-btn");
         const copyBtn = document.getElementById("terminal-bar-copy-btn");
         const shellSeg = document.getElementById("terminal-shell-seg");
         const widthSeg = document.getElementById("terminal-width-seg");
@@ -270,6 +271,7 @@ async function main() {
           zoomText,
           dockVisible: dockStyle.display !== "none" && parseFloat(dockStyle.opacity) > 0.5,
           dock: rect(dock),
+          ansBtn: rect(ansBtn),
           copyBtn: rect(copyBtn),
           shellSeg: rect(shellSeg),
           widthSeg: rect(widthSeg),
@@ -291,7 +293,15 @@ async function main() {
       assert.ok(zoomPct > 0 && zoomPct <= 45, `Expected zoomed-out 480 HD view <=45%, got ${metrics.zoomText}`);
       assert.equal(metrics.dockVisible, true, "Terminal dock must be visible in Terminal mode");
 
-      // Terminal Copy Command button full-size & inside viewport
+      // Terminal Save .ans & Copy Command buttons full-size & inside viewport
+      assert.ok(metrics.ansBtn.height >= 22, `Save .ans button height must be >= 22px, got ${metrics.ansBtn.height}`);
+      assert.ok(metrics.ansBtn.width >= 76, `Save .ans button width must be >= 76px, got ${metrics.ansBtn.width}`);
+      assert.ok(
+        metrics.ansBtn.left >= 0 && metrics.ansBtn.top >= 0 && metrics.ansBtn.right <= 1440 && metrics.ansBtn.bottom <= 900,
+        `Save .ans button must be 100% inside 1440x900 viewport: ${JSON.stringify(metrics.ansBtn)}`
+      );
+      assert.ok(metrics.ansBtn.right <= metrics.copyBtn.left + 1, "Save .ans and Copy command must not overlap");
+
       assert.ok(metrics.copyBtn.height >= 22, `Copy command button height must be >= 22px, got ${metrics.copyBtn.height}`);
       assert.ok(metrics.copyBtn.width >= 80, `Copy command button width must be >= 80px, got ${metrics.copyBtn.width}`);
       assert.ok(
@@ -347,12 +357,19 @@ async function main() {
     });
 
     // ------------------------------------------------------------------------
-    // TEST 3: Export Popover (SVG Vector + 12K PNG Readout at 480 HD 6x)
+    // TEST 3: 1000 MAX Columns + Export Popover (SVG Vector + exact 16,000 px 16K PNG Readout at 8x)
     // ------------------------------------------------------------------------
-    await test("Export popover displays Download SVG (Vector) and accurate 12K PNG readout at 480 HD 6x", async () => {
+    await test("1000 MAX on Studio Portrait renders cleanly (<=8192 live backing) and Export popover 8x shows exact 16,000 px (16K)", async () => {
+      await client.eval(`(() => {
+        document.querySelector('button[data-view="studio"]').click();
+        document.querySelector('button[data-cols="1000"]').click();
+      })()`);
+      await sleep(900);
+      await client.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+
       await client.eval(`(() => {
         document.getElementById("export-trigger-btn").click();
-        document.querySelector('#png-scale-seg button[data-scale="6"]').click();
+        document.querySelector('#png-scale-seg button[data-scale="8"]').click();
       })()`);
       await sleep(250);
 
@@ -360,34 +377,51 @@ async function main() {
         const pop = document.getElementById("export-popover");
         const svgBtn = document.getElementById("export-svg-btn");
         const pngHint = document.getElementById("png-size-hint").textContent.trim();
+        const canvas = document.getElementById("ascii-canvas");
         const rPop = pop.getBoundingClientRect();
         const rSvg = svgBtn.getBoundingClientRect();
+        const pills = [...document.querySelectorAll("#columns-quick-pills .quick-pill")].map((b) => {
+          const r = b.getBoundingClientRect();
+          return { text: b.textContent.trim(), w: r.width, h: r.height, overflow: b.scrollWidth > b.clientWidth + 1 };
+        });
         return {
+          cols: document.getElementById("val-columns").textContent.trim(),
+          renderTime: document.getElementById("render-time").textContent.trim(),
+          zoomText: document.getElementById("hud-zoom-reset").textContent.trim(),
+          canvasW: canvas.width,
+          canvasH: canvas.height,
           open: pop.getAttribute("aria-hidden") === "false",
           popRect: { left: rPop.left, top: rPop.top, right: rPop.right, bottom: rPop.bottom },
           svgText: svgBtn.textContent.trim(),
           svgHeight: rSvg.height,
           pngHint,
+          pills,
         };
       })()`);
 
-      console.log(`        [Export Popover] pngHint="${exportState.pngHint}", svg="${exportState.svgText}"`);
+      console.log(
+        `        [1000 MAX + 8x Export] cols=${exportState.cols}, render=${exportState.renderTime}, zoom=${exportState.zoomText}, liveBacking=${exportState.canvasW}x${exportState.canvasH}, pngHint="${exportState.pngHint}"`
+      );
+      assert.equal(exportState.cols, "1000", `Expected 1000 cols, got ${exportState.cols}`);
+      assert.ok(
+        Math.max(exportState.canvasW, exportState.canvasH) <= 8192,
+        `Live backing canvas must clamp <= 8192px, got ${exportState.canvasW}x${exportState.canvasH}`
+      );
+      assert.equal(exportState.pills.length, 5, "Expected 5 quick resolution pills");
+      for (const p of exportState.pills) {
+        assert.equal(p.overflow, false, `Quick pill "${p.text}" must not clip/overflow`);
+      }
       assert.equal(exportState.open, true, "Export popover should be open");
       assert.ok(exportState.svgText.includes("Download SVG"), "Export popover must include Download SVG");
       assert.ok(exportState.svgHeight >= 24, "Download SVG button must be visible");
       assert.ok(
-        /\d[\d,]*\s*[×x]\s*\d[\d,]*\s*px/i.test(exportState.pngHint),
-        `PNG readout should show pixel dimensions, got "${exportState.pngHint}"`
-      );
-      // At 480 HD + 6x scale, max dimension should clamp cleanly near 12,000px
-      assert.ok(
-        exportState.pngHint.includes("12,000") || exportState.pngHint.includes("12000") || parseInt(exportState.pngHint.replace(/,/g, ""), 10) >= 6000,
-        `Expected high-res / 12K PNG readout at 480 HD 6x, got "${exportState.pngHint}"`
+        /16,000\s*px|16,000\s*[×x]/i.test(exportState.pngHint),
+        `Expected exact 16,000 px (16K) readout at 1000 MAX 8x, got "${exportState.pngHint}"`
       );
 
       screenshots.push({
-        path: await client.screenshot("audit_03_export_popover.png"),
-        caption: "Export popover with SVG vector and 12K PNG readout",
+        path: await client.screenshot("audit_03_1000max_export_16k.png"),
+        caption: "1000 MAX Studio Portrait with 8x 16,000 px export popover",
       });
 
       // Close popover
@@ -396,31 +430,82 @@ async function main() {
     });
 
     // ------------------------------------------------------------------------
-    // TEST 4: Terminal UHD Preset
+    // TEST 4: Max PowerShell Preset in Terminal Mode + Max 16K Studio check
     // ------------------------------------------------------------------------
-    await test("Terminal UHD preset applies 220 cols Half-Block 2x TrueColor", async () => {
+    await test("Max PowerShell preset in Terminal mode keeps Save .ans + Copy command full-size with zero clipping", async () => {
+      await client.eval(`document.querySelector('button[data-view="terminal"]').click()`);
+      await sleep(200);
+
       const ok = await client.eval(`(() => {
-        const items = [...document.querySelectorAll("#preset-list [data-preset], #preset-list button")];
-        const btn = items.find((el) => el.dataset.preset === "terminal-uhd" || el.textContent.includes("Terminal UHD"));
+        const items = [...document.querySelectorAll("#preset-list [data-preset-id], #preset-list button")];
+        const btn = items.find((el) => el.dataset.presetId === "max-powershell" || el.textContent.includes("Max PowerShell"));
         if (!btn) return false;
         btn.click();
         return true;
       })()`);
-      assert.equal(ok, true, "Terminal UHD preset button must exist in #preset-list");
-      await sleep(450);
+      assert.equal(ok, true, "Max PowerShell preset button must exist in #preset-list");
+      await sleep(550);
+      await client.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
 
-      const state = await client.eval(`(() => ({
-        cols: document.getElementById("val-columns").textContent.trim(),
-        charset: document.getElementById("charset-select").value,
-        uhdHint: document.getElementById("terminal-uhd-hint").textContent.trim(),
-      }))()`);
-      assert.equal(state.cols, "220", `Expected 220 cols for Terminal UHD, got ${state.cols}`);
+      // Switch shell pill to PowerShell for authentic Max PowerShell verification
+      await client.eval(`document.querySelector('#terminal-shell-seg button[data-shell="ps"]').click()`);
+      await sleep(150);
+
+      const state = await client.eval(`(() => {
+        const rect = (el) => {
+          const r = el.getBoundingClientRect();
+          return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+        };
+        const dock = document.getElementById("terminal-dock");
+        const ansBtn = document.getElementById("terminal-bar-ans-btn");
+        const copyBtn = document.getElementById("terminal-bar-copy-btn");
+        const hud = document.querySelector(".stage-hud");
+        return {
+          cols: document.getElementById("val-columns").textContent.trim(),
+          charset: document.getElementById("charset-select").value,
+          renderTime: document.getElementById("render-time").textContent.trim(),
+          zoomText: document.getElementById("hud-zoom-reset").textContent.trim(),
+          uhdHint: document.getElementById("terminal-uhd-hint").textContent.trim(),
+          dock: rect(dock),
+          dockOverflowX: dock.scrollWidth > dock.clientWidth + 1,
+          ansBtn: rect(ansBtn),
+          ansOverflow: ansBtn.scrollWidth > ansBtn.clientWidth + 1,
+          copyBtn: rect(copyBtn),
+          copyOverflow: copyBtn.scrollWidth > copyBtn.clientWidth + 1,
+          hud: rect(hud),
+          hasMaxBrowserPreset: Boolean(document.querySelector('#preset-list [data-preset-id="max-browser"]')),
+        };
+      })()`);
+
+      console.log(
+        `        [Max PowerShell] cols=${state.cols}, charset=${state.charset}, render=${state.renderTime}, zoom=${state.zoomText}, ansBtn=${state.ansBtn.width.toFixed(1)}x${state.ansBtn.height.toFixed(1)}, copyBtn=${state.copyBtn.width.toFixed(1)}x${state.copyBtn.height.toFixed(1)}, hint="${state.uhdHint}"`
+      );
+      assert.equal(state.cols, "400", `Expected 400 cols for Max PowerShell, got ${state.cols}`);
       assert.equal(state.charset, "halfblock", `Expected halfblock charset, got ${state.charset}`);
-      assert.ok(state.uhdHint.includes("220"), `Expected 220c UHD hint, got "${state.uhdHint}"`);
+      assert.equal(state.hasMaxBrowserPreset, true, "Max 16K Studio preset must exist in #preset-list");
+      assert.ok(state.uhdHint.includes("400"), `Expected 400c UHD hint, got "${state.uhdHint}"`);
+      assert.equal(state.dockOverflowX, false, "Terminal dock must have zero horizontal overflow");
+      assert.equal(state.ansOverflow, false, "Save .ans button text must not clip");
+      assert.equal(state.copyOverflow, false, "Copy command button text must not clip");
+      assert.ok(state.ansBtn.height >= 22 && state.ansBtn.width >= 76, `Save .ans must be full-size: ${JSON.stringify(state.ansBtn)}`);
+      assert.ok(state.copyBtn.height >= 22 && state.copyBtn.width >= 100, `Copy command must be full-size: ${JSON.stringify(state.copyBtn)}`);
+      assert.ok(state.dock.right <= 1440 && state.dock.left >= 0, `Terminal dock inside viewport: ${JSON.stringify(state.dock)}`);
+      assert.ok(state.dock.bottom <= state.hud.top + 1, "Terminal dock must not overlap stage HUD");
+
+      // Click Copy command and verify compressed KB toast + 0px layout shift
+      const beforeW = state.copyBtn.width;
+      await client.eval(`document.getElementById("terminal-bar-copy-btn").click()`);
+      await sleep(350);
+      const afterCopy = await client.eval(`(() => ({
+        w: document.getElementById("terminal-bar-copy-btn").getBoundingClientRect().width,
+        toast: document.getElementById("toast-region").textContent.trim(),
+      }))()`);
+      assert.equal(Math.abs(afterCopy.w - beforeW), 0, "Copy command button must have 0px layout shift");
+      assert.ok(/KB|B/.test(afterCopy.toast), `UHD copy toast should display compressed command size, got "${afterCopy.toast}"`);
 
       screenshots.push({
-        path: await client.screenshot("audit_04_terminal_uhd.png"),
-        caption: "Terminal UHD 220-col Half-Block 2x preset in Terminal view",
+        path: await client.screenshot("audit_04_max_powershell_terminal.png"),
+        caption: "Max PowerShell preset with zoom-independent Terminal Dock",
       });
     });
 
@@ -501,7 +586,7 @@ async function main() {
         const sel = document.getElementById("charset-select");
         sel.value = "smooth";
         sel.dispatchEvent(new Event("change", { bubbles: true }));
-        document.querySelector('button[data-cols="140"]').click();
+        document.querySelector('button[data-cols="240"]').click();
         const edge = document.getElementById("ctrl-edgeStrength");
         edge.value = "60";
         edge.dispatchEvent(new Event("input", { bubbles: true }));
@@ -545,10 +630,10 @@ async function main() {
     // ------------------------------------------------------------------------
     // TEST 7: Custom Preset Save + Reload Persistence (localStorage) + Delete
     // ------------------------------------------------------------------------
-    await test("Custom Preset save, workspace persistence across reload, and delete", async () => {
-      // Pick distinct Amber CRT theme + Braille + 140 cols
+    await test("Custom Preset save, workspace persistence across reload (incl. 8x scale), and delete", async () => {
+      // Pick distinct Amber CRT theme + Braille + 240 cols (and 8x PNG scale from TEST 3)
       await client.eval(`(() => {
-        const amberBtn = document.querySelector('#theme-swatches [data-theme="amber"]');
+        const amberBtn = document.querySelector('#theme-swatches [data-theme-id="amber"]');
         if (amberBtn) amberBtn.click();
         document.getElementById("save-preset-btn").click();
         const input = document.getElementById("preset-name-input");
@@ -564,6 +649,7 @@ async function main() {
       }))()`);
       assert.equal(beforeReload.hasPresetItem, true, "Saved custom preset should appear in #preset-list");
       assert.ok(beforeReload.wsRaw && beforeReload.wsRaw.includes('"braille"'), "Workspace state should be saved in localStorage");
+      assert.ok(beforeReload.wsRaw && beforeReload.wsRaw.includes('"pngScale":8'), "8x PNG scale should be saved in localStorage");
       assert.ok(beforeReload.cpRaw && beforeReload.cpRaw.includes("QA Neon Braille"), "Custom presets should be saved in localStorage");
 
       // Reload the page and verify full restoration!
@@ -575,12 +661,14 @@ async function main() {
         charset: document.getElementById("charset-select").value,
         cols: document.getElementById("val-columns").textContent.trim(),
         edge: document.getElementById("val-edgeStrength").textContent.trim(),
+        pngScale8Active: document.querySelector('#png-scale-seg button[data-scale="8"]')?.classList.contains("is-active"),
         hasPresetItem: document.getElementById("preset-list").textContent.includes("QA Neon Braille"),
       }))()`);
 
       assert.equal(afterReload.charset, "braille", `Braille charset must persist after reload, got ${afterReload.charset}`);
-      assert.equal(afterReload.cols, "140", `140 cols must persist after reload, got ${afterReload.cols}`);
+      assert.equal(afterReload.cols, "240", `240 cols must persist after reload, got ${afterReload.cols}`);
       assert.equal(afterReload.edge, "60%", `60% edgeStrength must persist after reload, got ${afterReload.edge}`);
+      assert.equal(afterReload.pngScale8Active, true, "8x PNG scale must persist after reload");
       assert.equal(afterReload.hasPresetItem, true, "Custom preset must persist in #preset-list after reload");
 
       // Delete the custom preset and verify cleanup

@@ -23,10 +23,10 @@ const VALID_THEMES = new Set([
 const VALID_VIEW_MODES = new Set(["studio", "terminal"]);
 const VALID_SHELLS = new Set(["bash", "ps", "plain"]);
 const VALID_WIDTH_MODES = new Set(["match", "fit"]);
-const VALID_PNG_SCALES = new Set([1, 2, 4, 6]);
+const VALID_PNG_SCALES = new Set([1, 2, 4, 8]);
 
 const NUMERIC_BOUNDS = {
-  columns: [32, 480],
+  columns: [32, 1000],
   aspectRatio: [0.4, 0.76],
   ditherStrength: [0, 100],
   detailBoost: [0, 100],

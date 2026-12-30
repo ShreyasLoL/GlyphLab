@@ -12,8 +12,8 @@ import {
 import { applySourceTransform, DEFAULT_TRANSFORM } from "./transforms.js";
 import { SAMPLES } from "./samples.js";
 import {
+  exportAnsWithRunner,
   exportFramePng,
-  frameToAnsi,
   frameToBashCommand,
   frameToHtml,
   frameToPlainText,
@@ -162,6 +162,7 @@ const el = {
   terminalUhdHint: document.getElementById("terminal-uhd-hint"),
   terminalShellSeg: document.getElementById("terminal-shell-seg"),
   terminalWidthSeg: document.getElementById("terminal-width-seg"),
+  terminalBarAnsBtn: document.getElementById("terminal-bar-ans-btn"),
   terminalBarCopyBtn: document.getElementById("terminal-bar-copy-btn"),
   canvasStack: document.getElementById("canvas-stack"),
   asciiCanvas: document.getElementById("ascii-canvas"),
@@ -403,7 +404,7 @@ function updateSourceThumbAndMeta(source, name, natW, natH) {
   el.artboardLabel.textContent = name;
 }
 
-function applyCurrentTransform({ shouldFit = false, maxDim = 2048, skipThumb = false } = {}) {
+function applyCurrentTransform({ shouldFit = false, maxDim = 4096, skipThumb = false } = {}) {
   if (!state.rawSource) return;
 
   const transformed = isIdentityTransform(state.sourceTransform)
@@ -1114,9 +1115,14 @@ function renderNow() {
 
 function updatePngDimensionHint() {
   if (!state.artLayout) return;
-  const maxDim = 12000;
-  const rawW = state.artLayout.cssW + 8; // export padding delta
-  const rawH = state.artLayout.cssH + 8 + (el.exportFrameChk.checked ? 62 : 0);
+  const maxDim = 16000;
+  const withChrome = el.exportFrameChk.checked;
+  const padX = withChrome ? 22 : 28;
+  const padY = withChrome ? 18 : 28;
+  const chromeH = withChrome ? 36 : 0;
+  const footerH = withChrome ? 26 : 0;
+  const rawW = (state.artLayout.artW || state.artLayout.cssW) + padX * 2;
+  const rawH = (state.artLayout.artH || state.artLayout.cssH) + padY * 2 + chromeH + footerH;
   const effScale = Math.min(state.pngScale, maxDim / Math.max(1, rawW, rawH));
   const outW = Math.round(rawW * effScale);
   const outH = Math.round(rawH * effScale);
@@ -1124,7 +1130,8 @@ function updatePngDimensionHint() {
 }
 
 function drawAlignedOriginalCanvas(layout, bgColor) {
-  const scale = Math.min(2, window.devicePixelRatio || 1);
+  const baseScale = Math.min(2, window.devicePixelRatio || 1);
+  const scale = Math.min(baseScale, 8192 / Math.max(1, layout.cssW, layout.cssH));
   const c = el.originalCanvas;
   c.width = Math.max(1, Math.round(layout.cssW * scale));
   c.height = Math.max(1, Math.round(layout.cssH * scale));
@@ -1319,7 +1326,7 @@ function bindControls() {
     });
   }
 
-  // Quick column resolution pills (80 / 140 / 240 / 360 / 480 HD)
+  // Quick column resolution pills (100 / 240 / 480 / 720 / 1000 MAX)
   for (const pill of el.columnsQuickPills.querySelectorAll(".quick-pill")) {
     pill.addEventListener("click", () => {
       const cols = parseInt(pill.dataset.cols, 10);
@@ -1453,6 +1460,10 @@ function bindControls() {
     });
   }
 
+  el.terminalBarAnsBtn.addEventListener("click", () => {
+    downloadAnsFile();
+  });
+
   el.terminalBarCopyBtn.addEventListener("click", () => {
     copyTerminalSnippet(el.terminalBarCopyBtn);
   });
@@ -1491,6 +1502,7 @@ function bindControls() {
       transparentBg: el.exportTransparentChk.checked,
       terminalChrome: el.exportFrameChk.checked,
       title: slugify(state.sourceName),
+      maxBacking: 16000,
     });
     if (blob) {
       triggerDownload(
@@ -1522,28 +1534,29 @@ function bindControls() {
   el.exportBashBtn.addEventListener("click", async () => {
     const targetFrame = getTerminalExportFrame();
     if (!targetFrame) return;
-    await writeClipboard(await frameToBashCommand(targetFrame));
-    showToast(`Copied Bash / Zsh command (${targetFrame.cols}×${targetFrame.rows})`);
+    const cmd = await frameToBashCommand(targetFrame);
+    await writeClipboard(cmd);
+    const dims = `${targetFrame.cols}×${targetFrame.rows}`;
+    const size = formatCmdSize(cmd);
+    const suffix = targetFrame.cols > 140 ? " — Ctrl+- in terminal" : "";
+    showToast(`Copied Bash / Zsh 1-line command (${dims} · ${size})${suffix}`);
     closeExportPopover();
   });
 
   el.exportPsBtn.addEventListener("click", async () => {
     const targetFrame = getTerminalExportFrame();
     if (!targetFrame) return;
-    await writeClipboard(await frameToPowerShellCommand(targetFrame));
-    showToast(`Copied PowerShell command (${targetFrame.cols}×${targetFrame.rows})`);
+    const cmd = await frameToPowerShellCommand(targetFrame);
+    await writeClipboard(cmd);
+    const dims = `${targetFrame.cols}×${targetFrame.rows}`;
+    const size = formatCmdSize(cmd);
+    const suffix = targetFrame.cols > 140 ? " — Ctrl+- in terminal" : "";
+    showToast(`Copied PowerShell 1-line command (${dims} · ${size})${suffix}`);
     closeExportPopover();
   });
 
   el.exportAnsBtn.addEventListener("click", () => {
-    const targetFrame = getTerminalExportFrame();
-    if (!targetFrame) return;
-    triggerDownload(
-      frameToAnsi(targetFrame, "\x1b") + "\n",
-      `${slugify(state.sourceName)}.ans`,
-      "text/plain;charset=utf-8"
-    );
-    showToast("Downloaded raw 24-bit .ans file");
+    downloadAnsFile();
     closeExportPopover();
   });
 
@@ -1631,6 +1644,23 @@ async function copyPlainText(btn) {
   showToast("Copied plain ASCII to clipboard");
 }
 
+function formatCmdSize(str) {
+  const bytes = new TextEncoder().encode(str).length;
+  if (bytes < 1024) return `${bytes} B`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function downloadAnsFile() {
+  const targetFrame = getTerminalExportFrame();
+  if (!targetFrame) return;
+  const ans = exportAnsWithRunner(targetFrame, {
+    filename: slugify(state.sourceName),
+  });
+  triggerDownload(ans.content, ans.filename, "text/plain;charset=utf-8");
+  const size = ans.bytes < 1024 ? `${ans.bytes} B` : `${Math.max(1, Math.round(ans.bytes / 1024))} KB`;
+  showToast(`Saved ${ans.filename} (${size}) — Get-Content -Raw ${ans.filename}`, 3200);
+}
+
 async function copyTerminalSnippet(btn) {
   const targetFrame = getTerminalExportFrame();
   if (!targetFrame) return;
@@ -1638,16 +1668,23 @@ async function copyTerminalSnippet(btn) {
   let text = "";
   let msg = "";
   const dims = `${targetFrame.cols}×${targetFrame.rows}`;
+  const isWide = targetFrame.cols > 140;
 
   if (state.terminalShell === "ps") {
     text = await frameToPowerShellCommand(targetFrame);
-    msg = `Copied PowerShell 1-line command (${dims}) — paste & press Enter`;
+    const size = formatCmdSize(text);
+    msg = isWide
+      ? `Copied PowerShell 1-line command (${dims} · ${size}) — Ctrl+- in terminal`
+      : `Copied PowerShell 1-line command (${dims} · ${size}) — paste & press Enter`;
   } else if (state.terminalShell === "plain") {
     text = frameToPlainText(targetFrame);
     msg = `Copied plain ASCII text (${dims})`;
   } else {
     text = await frameToBashCommand(targetFrame);
-    msg = `Copied Bash / Zsh 1-line command (${dims}) — paste & press Enter`;
+    const size = formatCmdSize(text);
+    msg = isWide
+      ? `Copied Bash / Zsh 1-line command (${dims} · ${size}) — Ctrl+- in terminal`
+      : `Copied Bash / Zsh 1-line command (${dims} · ${size}) — paste & press Enter`;
   }
 
   await writeClipboard(text);
@@ -1696,7 +1733,7 @@ function fitViewport() {
   const availW = Math.max(120, rect.width - padX * 2);
   const availH = Math.max(120, rect.height - padTop - padBottom);
 
-  state.zoom = Math.min(1.35, Math.max(0.06, Math.min(availW / boardW, availH / boardH)));
+  state.zoom = Math.min(1.35, Math.max(0.03, Math.min(availW / boardW, availH / boardH)));
   state.panX = (rect.width - boardW * state.zoom) / 2;
   state.panY = padTop + (availH - boardH * state.zoom) / 2;
   applyStageTransform();
@@ -1708,7 +1745,7 @@ function zoomAroundPoint(factor, clientX, clientY) {
   const py = (clientY ?? rect.top + rect.height / 2) - rect.top;
 
   const prevZoom = state.zoom;
-  const nextZoom = Math.min(6.0, Math.max(0.06, prevZoom * factor));
+  const nextZoom = Math.min(8.0, Math.max(0.03, prevZoom * factor));
   const ratio = nextZoom / prevZoom;
 
   state.panX = px - (px - state.panX) * ratio;

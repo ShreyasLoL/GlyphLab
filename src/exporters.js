@@ -1,5 +1,5 @@
 // Exporters: Plain Text, 24-bit TrueColor ANSI (Raw / Bash-Zsh / PowerShell),
-// Scalable SVG Vector, Standalone Styled HTML, and High-Res PNG (1x/2x/3x).
+// Scalable SVG Vector, Standalone Styled HTML, and High-Res 16K PNG (1x/2x/4x/8x).
 
 import { renderFrameToCanvas } from "./engine.js";
 
@@ -85,11 +85,18 @@ export function frameToPlainText(frame) {
 /**
  * Builds compact 24-bit TrueColor ANSI escape sequence string.
  * Supports UHD color-merge quantization (`colorMergeDelta > 0`) to cut escape overhead 3-5x
- * while preserving perceptual fidelity, and handles transparent pixels cleanly.
+ * while preserving perceptual fidelity, DECAWM no-wrap guard (`frame.cols > 120` unless
+ * `noWrapGuard: false`) so wide art never wraps in narrow terminals, and clean transparency.
  * escPrefix: "\x1b" for raw .ans files, "\\033" for bash printf, or "$e" for PowerShell.
  */
-export function frameToAnsi(frame, escPrefix = "\x1b", { colorMergeDelta = 0 } = {}) {
+export function frameToAnsi(
+  frame,
+  escPrefix = "\x1b",
+  { colorMergeDelta = 0, noWrapGuard } = {}
+) {
   const delta = Math.max(0, Number(colorMergeDelta) || 0);
+  const useNoWrap =
+    noWrapGuard !== undefined ? Boolean(noWrapGuard) : frame.cols > 120;
   const reset = `${escPrefix}[0m`;
   const lines = [];
 
@@ -189,7 +196,8 @@ export function frameToAnsi(frame, escPrefix = "\x1b", { colorMergeDelta = 0 } =
 
       lines.push(line + reset);
     }
-    return lines.join("\n");
+    const body = lines.join("\n");
+    return useNoWrap ? `${escPrefix}[?7l${body}${escPrefix}[?7h` : body;
   }
 
   for (let y = 0; y < frame.rows; y++) {
@@ -236,14 +244,17 @@ export function frameToAnsi(frame, escPrefix = "\x1b", { colorMergeDelta = 0 } =
     lines.push(line + reset);
   }
 
-  return lines.join("\n");
+  const body = lines.join("\n");
+  return useNoWrap ? `${escPrefix}[?7l${body}${escPrefix}[?7h` : body;
 }
 
 function resolveAutoColorMergeDelta(frame, options) {
   if (options && options.colorMergeDelta !== undefined) {
     return Math.max(0, Number(options.colorMergeDelta) || 0);
   }
-  if (frame.cols > 300) return 18;
+  if (frame.cols > 700) return 26;
+  if (frame.cols > 450) return 20;
+  if (frame.cols > 300) return 16;
   if (frame.cols > 200) return 12;
   if (frame.cols > 140) return 8;
   return 0;
@@ -278,11 +289,16 @@ function uint8ToBase64(bytes) {
 
 /**
  * Single-line paste-ready Bash / Zsh / Fish command (zero quoting or newline bugs).
- * Automatically engages UHD color-merge optimization when frame.cols > 140 unless overridden.
+ * Automatically engages adaptive UHD color-merge (>140 cols) and DECAWM no-wrap guard (>120 cols)
+ * unless overridden in options.
  */
 export async function frameToBashCommand(frame, options = {}) {
   const colorMergeDelta = resolveAutoColorMergeDelta(frame, options);
-  const raw = frameToAnsi(frame, "\x1b", { colorMergeDelta }) + "\n";
+  const raw =
+    frameToAnsi(frame, "\x1b", {
+      colorMergeDelta,
+      noWrapGuard: options.noWrapGuard,
+    }) + "\n";
   const { compressed, b64 } = await compressToBase64(raw);
   return compressed
     ? `echo '${b64}' | base64 -d | gunzip`
@@ -292,16 +308,51 @@ export async function frameToBashCommand(frame, options = {}) {
 /**
  * Single-line paste-ready PowerShell command (works in PowerShell 5.1, PowerShell 7+, and Windows Terminal).
  * Zero multi-line prompt issues, zero escaping bugs, full 24-bit TrueColor + UTF-8 Half-Block/Braille support.
- * Automatically engages UHD color-merge optimization when frame.cols > 140 unless overridden.
+ * Automatically engages adaptive UHD color-merge (>140 cols) and DECAWM no-wrap guard (>120 cols)
+ * unless overridden in options.
  */
 export async function frameToPowerShellCommand(frame, options = {}) {
   const colorMergeDelta = resolveAutoColorMergeDelta(frame, options);
-  const raw = frameToAnsi(frame, "\x1b", { colorMergeDelta }) + "\n";
+  const raw =
+    frameToAnsi(frame, "\x1b", {
+      colorMergeDelta,
+      noWrapGuard: options.noWrapGuard,
+    }) + "\n";
   const { compressed, b64 } = await compressToBase64(raw);
   if (compressed) {
     return `[Console]::OutputEncoding=[Text.Encoding]::UTF8;$m=[IO.MemoryStream]::new([Convert]::FromBase64String('${b64}'));[Console]::Write([IO.StreamReader]::new([IO.Compression.GZipStream]::new($m,[IO.Compression.CompressionMode]::Decompress)).ReadToEnd())`;
   }
   return `[Console]::OutputEncoding=[Text.Encoding]::UTF8;[Console]::Write([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')))`;
+}
+
+/**
+ * Builds a raw 24-bit TrueColor .ans file payload (with DECAWM no-wrap guard for >120 cols)
+ * alongside zero-lag PowerShell and Bash runner commands for unlimited-size 1000-col art.
+ */
+export function exportAnsWithRunner(frame, options = {}) {
+  const cleanBase =
+    String(options.filename || "glyphlab")
+      .replace(/\.ans$/i, "")
+      .replace(/[^a-z0-9._-]+/gi, "-")
+      .replace(/^-+|-+$/g, "") || "glyphlab";
+  const filename = `${cleanBase}.ans`;
+  const colorMergeDelta =
+    options.colorMergeDelta !== undefined
+      ? Math.max(0, Number(options.colorMergeDelta) || 0)
+      : 0;
+  const content =
+    frameToAnsi(frame, "\x1b", {
+      colorMergeDelta,
+      noWrapGuard: options.noWrapGuard,
+    }) + "\n";
+  const bytes = new TextEncoder().encode(content).length;
+  return {
+    filename,
+    content,
+    bytes,
+    psRunner: `Get-Content -Raw -Encoding UTF8 '${filename}'`,
+    bashRunner: `cat '${filename}'`,
+  };
 }
 
 /**
@@ -575,12 +626,18 @@ export function frameToHtml(frame, settings, title = "GlyphLab Art") {
 }
 
 /**
- * Exports a crisp high-resolution PNG Blob (1x, 2x, or 3x scale).
+ * Exports a crisp high-resolution PNG Blob (1x, 2x, 4x, or 8x scale, up to 16,000px 16K).
  */
 export function exportFramePng(
   frame,
   settings,
-  { scale = 2, transparentBg = false, terminalChrome = false, title = "glyphlab" } = {}
+  {
+    scale = 2,
+    transparentBg = false,
+    terminalChrome = false,
+    title = "glyphlab",
+    maxBacking = 16000,
+  } = {}
 ) {
   const off = document.createElement("canvas");
   renderFrameToCanvas(off, frame, settings, {
@@ -589,6 +646,7 @@ export function exportFramePng(
     transparentBg,
     terminalChrome,
     title,
+    maxBacking,
   });
   return new Promise((resolve) => {
     off.toBlob((blob) => resolve(blob), "image/png");
