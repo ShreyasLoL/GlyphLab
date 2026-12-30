@@ -131,7 +131,7 @@
 
             <div id="export-popover" class="popover popover-export" role="menu" aria-hidden="true">
               <div class="popover-section">
-                <div class="popover-title">Image export (PNG)</div>
+                <div class="popover-title">Image &amp; vector export</div>
                 <div class="popover-row">
                   <span class="popover-label">Resolution</span>
                   <div class="mini-seg" id="png-scale-seg">
@@ -152,6 +152,10 @@
                 <button id="export-png-btn" class="popover-action is-primary" type="button" role="menuitem">
                   <span>Download PNG</span>
                   <span id="png-size-hint" class="popover-hint">2x Hi-DPI</span>
+                </button>
+                <button id="export-svg-btn" class="popover-action" type="button" role="menuitem">
+                  <span>Download SVG (Vector)</span>
+                  <span class="popover-hint">Figma / print</span>
                 </button>
               </div>
 
@@ -207,7 +211,19 @@
             <section class="panel-group">
               <div class="panel-header">
                 <span class="panel-title">Source</span>
-                <button id="upload-trigger-btn" class="text-btn" type="button">Replace</button>
+                <div class="panel-header-actions">
+                  <button
+                    id="webcam-toggle-btn"
+                    class="text-btn webcam-btn"
+                    type="button"
+                    aria-pressed="false"
+                    title="Start or stop live webcam feed"
+                  >
+                    <span class="webcam-dot" aria-hidden="true"></span>
+                    <span>Webcam</span>
+                  </button>
+                  <button id="upload-trigger-btn" class="text-btn" type="button">Replace</button>
+                </div>
               </div>
 
               <div
@@ -215,15 +231,83 @@
                 class="source-card"
                 role="button"
                 tabindex="0"
-                aria-label="Upload or drop an image"
+                aria-label="Upload or drop an image or video"
               >
                 <canvas id="source-thumb" class="source-thumb" width="64" height="64"></canvas>
                 <div class="source-info">
                   <div id="source-filename" class="source-filename">Studio Portrait</div>
                   <div id="source-dims" class="source-dims">640 × 760 px</div>
-                  <div class="source-hint">Drop image or Ctrl+V</div>
+                  <div class="source-hint">Drop image/video or Ctrl+V</div>
                 </div>
-                <input id="file-input" type="file" accept="image/*,.heic,.heif" hidden />
+                <input id="file-input" type="file" accept="image/*,.heic,.heif,.mp4,.webm,.mov,video/mp4,video/webm" hidden />
+              </div>
+
+              <!-- Source Transform Toolbar -->
+              <div class="transform-bar" role="toolbar" aria-label="Source transform">
+                <button
+                  id="transform-rot-ccw"
+                  class="transform-btn"
+                  type="button"
+                  title="Rotate 90° counter-clockwise"
+                  aria-label="Rotate 90 degrees counter-clockwise"
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M5 4.2L2.8 6.4L5 8.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M3.2 6.4H9.2C11.3 6.4 13 8.1 13 10.2C13 11.7 12.1 13 10.8 13.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+                  </svg>
+                </button>
+                <button
+                  id="transform-rot-cw"
+                  class="transform-btn"
+                  type="button"
+                  title="Rotate 90° clockwise"
+                  aria-label="Rotate 90 degrees clockwise"
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M11 4.2L13.2 6.4L11 8.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M12.8 6.4H6.8C4.7 6.4 3 8.1 3 10.2C3 11.7 3.9 13 5.2 13.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+                  </svg>
+                </button>
+                <button
+                  id="transform-flip-h"
+                  class="transform-btn"
+                  type="button"
+                  aria-pressed="false"
+                  title="Flip horizontal"
+                  aria-label="Flip horizontal"
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M8 2.2V13.8" stroke="currentColor" stroke-width="1.25" stroke-dasharray="2 2" stroke-linecap="round" />
+                    <path d="M5.6 5L2.4 8L5.6 11V5Z" fill="currentColor" />
+                    <path d="M10.4 5L13.6 8L10.4 11V5Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+                  </svg>
+                </button>
+                <button
+                  id="transform-flip-v"
+                  class="transform-btn"
+                  type="button"
+                  aria-pressed="false"
+                  title="Flip vertical"
+                  aria-label="Flip vertical"
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M2.2 8H13.8" stroke="currentColor" stroke-width="1.25" stroke-dasharray="2 2" stroke-linecap="round" />
+                    <path d="M5 5.6L8 2.4L11 5.6H5Z" fill="currentColor" />
+                    <path d="M5 10.4L8 13.6L11 10.4H5Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+                  </svg>
+                </button>
+                <div class="transform-select-wrap">
+                  <select id="transform-crop" class="transform-select" aria-label="Aspect crop" title="Aspect crop">
+                    <option value="original">Original</option>
+                    <option value="1:1">1:1</option>
+                    <option value="4:5">4:5</option>
+                    <option value="16:9">16:9</option>
+                    <option value="9:16">9:16</option>
+                  </select>
+                  <svg class="transform-select-chevron" width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M4.5 6.2L8 9.8L11.5 6.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </div>
               </div>
             </section>
 
@@ -238,10 +322,39 @@
             <section class="panel-group">
               <div class="panel-header">
                 <span class="panel-title">Presets</span>
-                <button id="reset-all-btn" class="text-btn" type="button" title="Reset all parameters">
-                  Reset
-                </button>
+                <div class="panel-header-actions">
+                  <button
+                    id="save-preset-btn"
+                    class="text-btn"
+                    type="button"
+                    aria-expanded="false"
+                    title="Save current settings as custom preset"
+                  >
+                    + Save
+                  </button>
+                  <button id="reset-all-btn" class="text-btn" type="button" title="Reset all parameters">
+                    Reset
+                  </button>
+                </div>
               </div>
+
+              <!-- Inline Compact Preset Save Popover (never window.prompt) -->
+              <form id="save-preset-form" class="preset-save-popover is-hidden" novalidate>
+                <input
+                  id="preset-name-input"
+                  class="text-input preset-name-input"
+                  type="text"
+                  maxlength="36"
+                  placeholder="Preset name…"
+                  autocomplete="off"
+                  aria-label="Custom preset name"
+                />
+                <div class="preset-save-actions">
+                  <button id="save-preset-confirm" class="btn btn-primary btn-xs" type="submit">Save</button>
+                  <button id="save-preset-cancel" class="btn btn-secondary btn-xs" type="button">Cancel</button>
+                </div>
+              </form>
+
               <div id="preset-list" class="preset-list"></div>
             </section>
           </div>
@@ -249,13 +362,13 @@
 
         <!-- Center Drafting Stage -->
         <main id="stage" class="stage" tabindex="0" aria-label="ASCII art canvas">
-          <div id="stage-transform" class="stage-transform">
-            <!-- Artboard Header (Figma-style quiet frame label) -->
-            <div class="artboard-label-row">
-              <span id="artboard-label" class="artboard-label">Studio Portrait</span>
-              <span id="artboard-dims" class="artboard-dims">116 × 66</span>
-            </div>
+          <!-- Figma-accurate Zoom-Independent Frame Label (positioned at screen scale) -->
+          <div id="artboard-label-row" class="artboard-label-row" aria-hidden="true">
+            <span id="artboard-label" class="artboard-label">Studio Portrait</span>
+            <span id="artboard-dims" class="artboard-dims">116 × 66</span>
+          </div>
 
+          <div id="stage-transform" class="stage-transform">
             <!-- Main Artboard / Terminal Container -->
             <div id="artboard" class="artboard">
               <!-- Terminal Window Chrome (shown only in Terminal mode) -->
@@ -283,80 +396,109 @@
                   </div>
                 </div>
               </div>
-
-              <!-- Terminal Bottom Command Bar (shown only in Terminal mode) -->
-              <div class="terminal-footer">
-                <div class="terminal-prompt">
-                  <span class="prompt-chevron">$</span>
-                  <span id="terminal-cmd-preview" class="prompt-cmd">printf '%b\n' '\033[38;2;...m'</span>
-                </div>
-                <div class="terminal-footer-actions">
-                  <div class="mini-seg" id="terminal-shell-seg" aria-label="Shell format">
-                    <button type="button" class="mini-seg-btn is-active" data-shell="bash">Bash/Zsh</button>
-                    <button type="button" class="mini-seg-btn" data-shell="ps">PowerShell</button>
-                    <button type="button" class="mini-seg-btn" data-shell="plain">Plain</button>
-                  </div>
-                  <button id="terminal-bar-copy-btn" class="btn btn-primary btn-xs" type="button">
-                    Copy command
-                  </button>
-                </div>
-              </div>
             </div>
           </div>
 
           <!-- Peek badge (instant visibility when holding Space) -->
           <div id="peek-pill" class="peek-pill" aria-hidden="true">Original image</div>
 
-          <!-- Floating Bottom Viewport HUD -->
-          <div class="stage-hud" role="toolbar" aria-label="Viewport controls">
-            <button
-              id="hud-peek-btn"
-              class="hud-btn"
-              type="button"
-              title="Hold Space to peek original image"
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M1.8 8C3.2 5 5.4 3.5 8 3.5C10.6 3.5 12.8 5 14.2 8C12.8 11 10.6 12.5 8 12.5C5.4 12.5 3.2 11 1.8 8Z" stroke="currentColor" stroke-width="1.3" />
-                <circle cx="8" cy="8" r="2.1" stroke="currentColor" stroke-width="1.3" />
-              </svg>
-              <span>Peek</span>
-            </button>
+          <!-- Bottom Floating Stage Chrome (Zoom-Independent Terminal Dock + Viewport HUD) -->
+          <div class="stage-bottom-chrome">
+            <!-- Zoom-Independent Terminal Command Dock (shown only in Terminal mode) -->
+            <div id="terminal-dock" class="terminal-dock terminal-footer" role="region" aria-label="Terminal command bar">
+              <div class="terminal-prompt">
+                <span class="prompt-chevron">$</span>
+                <span id="terminal-cmd-preview" class="prompt-cmd">echo 'H4sI...' | base64 -d | gunzip</span>
+                <span id="terminal-uhd-hint" class="terminal-uhd-hint is-hidden"></span>
+              </div>
+              <div class="terminal-footer-actions">
+                <div class="mini-seg" id="terminal-shell-seg" aria-label="Shell format">
+                  <button type="button" class="mini-seg-btn is-active" data-shell="bash">Bash/Zsh</button>
+                  <button type="button" class="mini-seg-btn" data-shell="ps">PowerShell</button>
+                  <button type="button" class="mini-seg-btn" data-shell="plain">Plain</button>
+                </div>
+                <div class="mini-seg" id="terminal-width-seg" aria-label="Terminal copy width">
+                  <button type="button" class="mini-seg-btn is-active" data-width="match" title="Copy at full canvas column width">Match UHD</button>
+                  <button type="button" class="mini-seg-btn" data-width="fit" title="Auto-fit terminal output to 100 columns">Fit 100c</button>
+                </div>
+                <button id="terminal-bar-copy-btn" class="btn btn-primary btn-xs btn-dock-copy-fixed" type="button">
+                  <span class="btn-label">Copy command</span>
+                </button>
+              </div>
+            </div>
 
-            <button
-              id="hud-compare-btn"
-              class="hud-btn"
-              type="button"
-              aria-pressed="false"
-              title="Toggle split before/after comparison (S)"
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <rect x="2" y="2.5" width="12" height="11" rx="1.8" stroke="currentColor" stroke-width="1.3" />
-                <path d="M8 1.5V14.5" stroke="currentColor" stroke-width="1.3" />
-              </svg>
-              <span>Compare</span>
-            </button>
+            <!-- Floating Bottom Viewport HUD -->
+            <div class="stage-hud" role="toolbar" aria-label="Viewport controls">
+              <!-- Live Video / Webcam Playback Controls (shown only when video/webcam active) -->
+              <div id="hud-media-controls" class="hud-media-group is-hidden" role="group" aria-label="Media playback">
+                <button
+                  id="hud-media-play-btn"
+                  class="hud-btn is-active"
+                  type="button"
+                  title="Freeze or resume live frame"
+                >
+                  <span id="hud-media-play-label">Pause</span>
+                </button>
+                <button
+                  id="hud-media-stop-btn"
+                  class="hud-btn hud-btn-danger"
+                  type="button"
+                  title="Stop live feed and keep current frame"
+                >
+                  <span>Stop</span>
+                </button>
+                <span class="hud-sep" aria-hidden="true"></span>
+              </div>
 
-            <span class="hud-sep" aria-hidden="true"></span>
+              <button
+                id="hud-peek-btn"
+                class="hud-btn"
+                type="button"
+                title="Hold Space to peek original image"
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M1.8 8C3.2 5 5.4 3.5 8 3.5C10.6 3.5 12.8 5 14.2 8C12.8 11 10.6 12.5 8 12.5C5.4 12.5 3.2 11 1.8 8Z" stroke="currentColor" stroke-width="1.3" />
+                  <circle cx="8" cy="8" r="2.1" stroke="currentColor" stroke-width="1.3" />
+                </svg>
+                <span>Peek</span>
+              </button>
 
-            <button id="hud-zoom-out" class="hud-icon-btn" type="button" aria-label="Zoom out" title="Zoom out (-)">
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                <path d="M3.5 8H12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-              </svg>
-            </button>
-            <button id="hud-zoom-reset" class="hud-zoom-readout" type="button" title="Fit to screen (0)">
-              100%
-            </button>
-            <button id="hud-zoom-in" class="hud-icon-btn" type="button" aria-label="Zoom in" title="Zoom in (+)">
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                <path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-              </svg>
-            </button>
+              <button
+                id="hud-compare-btn"
+                class="hud-btn"
+                type="button"
+                aria-pressed="false"
+                title="Toggle split before/after comparison (S)"
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <rect x="2" y="2.5" width="12" height="11" rx="1.8" stroke="currentColor" stroke-width="1.3" />
+                  <path d="M8 1.5V14.5" stroke="currentColor" stroke-width="1.3" />
+                </svg>
+                <span>Compare</span>
+              </button>
 
-            <span class="hud-sep" aria-hidden="true"></span>
+              <span class="hud-sep" aria-hidden="true"></span>
 
-            <button id="hud-fit-btn" class="hud-btn" type="button" title="Fit artboard to viewport (0)">
-              Fit
-            </button>
+              <button id="hud-zoom-out" class="hud-icon-btn" type="button" aria-label="Zoom out" title="Zoom out (-)">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                  <path d="M3.5 8H12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                </svg>
+              </button>
+              <button id="hud-zoom-reset" class="hud-zoom-readout" type="button" title="Reset to 100%">
+                100%
+              </button>
+              <button id="hud-zoom-in" class="hud-icon-btn" type="button" aria-label="Zoom in" title="Zoom in (+)">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                  <path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                </svg>
+              </button>
+
+              <span class="hud-sep" aria-hidden="true"></span>
+
+              <button id="hud-fit-btn" class="hud-btn" type="button" title="Fit artboard to viewport (0)">
+                Fit
+              </button>
+            </div>
           </div>
         </main>
 
@@ -378,6 +520,7 @@
                   <option value="classic">Terminal Classic (10 chars)</option>
                   <option value="blocks">Unicode Shade (░▒▓█)</option>
                   <option value="halfblock">Half-Block 2x (▀ Hi-Res)</option>
+                  <option value="braille">Braille 2×4 (⠀-⣿)</option>
                   <option value="geometric">Swiss Minimal</option>
                   <option value="binary">Binary Matrix</option>
                   <option value="custom">Custom Charset…</option>
@@ -450,6 +593,14 @@
                   <span id="val-detailBoost" class="slider-value">30%</span>
                 </div>
                 <input id="ctrl-detailBoost" type="range" min="0" max="100" step="1" value="30" />
+              </div>
+
+              <div class="slider-row" data-key="edgeStrength" data-default="0">
+                <div class="slider-meta">
+                  <label class="control-label" for="ctrl-edgeStrength">Edge strokes (Sobel)</label>
+                  <span id="val-edgeStrength" class="slider-value">0%</span>
+                </div>
+                <input id="ctrl-edgeStrength" type="range" min="0" max="100" step="1" value="0" />
               </div>
 
               <div class="slider-row" data-key="contrast" data-default="12">
@@ -555,8 +706,8 @@
             <path d="M12 16V6M12 6L8 10M12 6L16 10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
             <path d="M4 16.5V18C4 19.1 4.9 20 6 20H18C19.1 20 20 19.1 20 18V16.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
           </svg>
-          <div class="drop-overlay-title">Drop image onto canvas</div>
-          <div class="drop-overlay-sub">PNG, JPG, WebP, GIF, or HEIC — processed locally</div>
+          <div class="drop-overlay-title">Drop media onto canvas</div>
+          <div class="drop-overlay-sub">PNG, JPG, WebP, GIF, HEIC, MP4, or WebM — processed locally</div>
         </div>
       </div>
 

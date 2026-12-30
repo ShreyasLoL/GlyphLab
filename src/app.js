@@ -1,5 +1,6 @@
-// GlyphLab Studio Controller — direct manipulation viewport, live ASCII rendering,
-// drag-drop / Ctrl+V paste, split comparison curtain, and Terminal/PNG exports.
+// GlyphLab Studio Controller — direct manipulation viewport, live ASCII/Braille/Half-Block rendering,
+// drag-drop / Ctrl+V paste / Video & Webcam capture, source transforms, split comparison curtain,
+// persistent workspace & custom presets, and Zoom-Independent Terminal/SVG/PNG exports.
 
 import { COLOR_THEMES, DEFAULT_SETTINGS, PRESETS } from "./presets.js";
 import {
@@ -8,6 +9,7 @@ import {
   generateAsciiFrame,
   renderFrameToCanvas,
 } from "./engine.js";
+import { applySourceTransform, DEFAULT_TRANSFORM } from "./transforms.js";
 import { SAMPLES } from "./samples.js";
 import {
   exportFramePng,
@@ -16,21 +18,46 @@ import {
   frameToHtml,
   frameToPlainText,
   frameToPowerShellCommand,
+  frameToSvg,
   triggerDownload,
 } from "./exporters.js";
+import {
+  createLoadToken,
+  createVideoController,
+  isHeicByNameOrType,
+  isVideoFile,
+  loadImageFromFile,
+} from "./media.js";
+import {
+  createDebouncedSaver,
+  deleteCustomPreset,
+  loadCustomPresets,
+  loadWorkspaceState,
+  saveCustomPreset,
+  saveWorkspaceState,
+} from "./storage.js";
 
 const isWindowsPlatform =
   typeof navigator !== "undefined" &&
   (/Win/i.test(navigator.platform || "") || /Windows/i.test(navigator.userAgent || ""));
 
+const SCRUB_THRESHOLD_COLS = 160;
+const SCRUB_PREVIEW_COLS = 140;
+const SCRUB_SETTLE_MS = 120;
+const FIT_TERMINAL_COLS = 100;
+
 const state = {
   settings: { ...DEFAULT_SETTINGS },
   viewMode: "studio", // "studio" | "terminal"
-  terminalShell: isWindowsPlatform ? "ps" : "bash", // auto-detect OS shell
+  terminalShell: isWindowsPlatform ? "ps" : "bash", // "bash" | "ps" | "plain"
+  terminalWidthMode: "match", // "match" | "fit"
   pngScale: 2,
   sourceName: "Studio Portrait",
   sourceId: "portrait",
   activePresetId: "portrait-pro",
+  customPresets: [],
+  rawSource: null,
+  sourceTransform: { ...DEFAULT_TRANSFORM },
   sourceCanvas: null,
   sourcePixels: null,
   frame: null,
@@ -39,11 +66,19 @@ const state = {
   zoom: 1,
   panX: 0,
   panY: 0,
-  // Interactive overlays
+  // Interactive overlays & adaptive scrubbing
   isComparing: false,
   compareRatio: 0.5,
   isPeeking: false,
   renderQueued: false,
+  scrubPreviewActive: false,
+  scrubSettleTimer: null,
+  // Live video / webcam state
+  mediaActive: false,
+  mediaMode: "idle",
+  mediaPlaying: false,
+  needsVideoFit: false,
+  videoFrameCounter: 0,
 };
 
 // DOM references
@@ -65,34 +100,53 @@ const el = {
   exportTransparentChk: document.getElementById("export-transparent-chk"),
   exportFrameChk: document.getElementById("export-frame-chk"),
   exportPngBtn: document.getElementById("export-png-btn"),
+  exportSvgBtn: document.getElementById("export-svg-btn"),
   exportBashBtn: document.getElementById("export-bash-btn"),
   exportPsBtn: document.getElementById("export-ps-btn"),
   exportAnsBtn: document.getElementById("export-ans-btn"),
   exportTxtBtn: document.getElementById("export-txt-btn"),
   exportHtmlBtn: document.getElementById("export-html-btn"),
+  webcamToggleBtn: document.getElementById("webcam-toggle-btn"),
   uploadTriggerBtn: document.getElementById("upload-trigger-btn"),
   dropCard: document.getElementById("drop-card"),
   fileInput: document.getElementById("file-input"),
   sourceThumb: document.getElementById("source-thumb"),
   sourceFilename: document.getElementById("source-filename"),
   sourceDims: document.getElementById("source-dims"),
+  transformRotCcw: document.getElementById("transform-rot-ccw"),
+  transformRotCw: document.getElementById("transform-rot-cw"),
+  transformFlipH: document.getElementById("transform-flip-h"),
+  transformFlipV: document.getElementById("transform-flip-v"),
+  transformCrop: document.getElementById("transform-crop"),
   sampleGrid: document.getElementById("sample-grid"),
   presetList: document.getElementById("preset-list"),
+  savePresetBtn: document.getElementById("save-preset-btn"),
+  savePresetForm: document.getElementById("save-preset-form"),
+  presetNameInput: document.getElementById("preset-name-input"),
+  savePresetCancel: document.getElementById("save-preset-cancel"),
   resetAllBtn: document.getElementById("reset-all-btn"),
   stage: document.getElementById("stage"),
   stageTransform: document.getElementById("stage-transform"),
+  artboardLabelRow: document.getElementById("artboard-label-row"),
   artboardLabel: document.getElementById("artboard-label"),
   artboardDims: document.getElementById("artboard-dims"),
   artboard: document.getElementById("artboard"),
   terminalTitle: document.getElementById("terminal-title"),
+  terminalDock: document.getElementById("terminal-dock"),
   terminalCmdPreview: document.getElementById("terminal-cmd-preview"),
+  terminalUhdHint: document.getElementById("terminal-uhd-hint"),
   terminalShellSeg: document.getElementById("terminal-shell-seg"),
+  terminalWidthSeg: document.getElementById("terminal-width-seg"),
   terminalBarCopyBtn: document.getElementById("terminal-bar-copy-btn"),
   canvasStack: document.getElementById("canvas-stack"),
   asciiCanvas: document.getElementById("ascii-canvas"),
   originalCanvas: document.getElementById("original-canvas"),
   compareDivider: document.getElementById("compare-divider"),
   peekPill: document.getElementById("peek-pill"),
+  hudMediaControls: document.getElementById("hud-media-controls"),
+  hudMediaPlayBtn: document.getElementById("hud-media-play-btn"),
+  hudMediaPlayLabel: document.getElementById("hud-media-play-label"),
+  hudMediaStopBtn: document.getElementById("hud-media-stop-btn"),
   hudPeekBtn: document.getElementById("hud-peek-btn"),
   hudCompareBtn: document.getElementById("hud-compare-btn"),
   hudZoomOut: document.getElementById("hud-zoom-out"),
@@ -121,6 +175,7 @@ const SLIDER_SPECS = {
   aspectRatio: { format: (v) => Number(v).toFixed(2) },
   ditherStrength: { format: (v) => `${Math.round(v)}%` },
   detailBoost: { format: (v) => `${Math.round(v)}%` },
+  edgeStrength: { format: (v) => `${Math.round(v)}%` },
   contrast: { format: (v) => (v > 0 ? `+${Math.round(v)}` : `${Math.round(v)}`) },
   brightness: { format: (v) => (v > 0 ? `+${Math.round(v)}` : `${Math.round(v)}`) },
   gamma: { format: (v) => Number(v).toFixed(2) },
@@ -131,12 +186,35 @@ const SLIDER_SPECS = {
 };
 
 const sampleCanvases = new Map();
+const imageLoadToken = createLoadToken();
+
+const videoController = createVideoController({
+  fps: 20,
+  onFrame: handleLiveVideoFrame,
+  onStateChange: handleVideoStateChange,
+});
+
+const persistWorkspace = createDebouncedSaver(() => {
+  saveWorkspaceState({
+    settings: state.settings,
+    viewMode: state.viewMode,
+    terminalShell: state.terminalShell,
+    terminalWidthMode: state.terminalWidthMode,
+    pngScale: state.pngScale,
+    activePresetId: state.activePresetId,
+  });
+}, 220);
 
 function init() {
+  state.customPresets = loadCustomPresets(DEFAULT_SETTINGS);
+
   buildSampleGallery();
   buildPresetList();
   buildThemeSwatches();
   bindControls();
+  bindTransformControls();
+  bindCustomPresetControls();
+  bindMediaControls();
   bindViewportGestures();
   bindFileAndPaste();
   bindKeyboardShortcuts();
@@ -147,12 +225,41 @@ function init() {
     setRailCollapsed("right", true);
   }
 
-  // Sync initial shell selector highlight to detected OS (PowerShell on Windows, Bash/Zsh on macOS/Linux)
-  syncTerminalShellUI();
+  // Restore saved workspace if present; otherwise apply Portrait Pro default
+  const restored = loadWorkspaceState(DEFAULT_SETTINGS);
+  if (restored) {
+    if (restored.settings) {
+      state.settings = { ...DEFAULT_SETTINGS, ...restored.settings };
+    }
+    if (restored.viewMode) state.viewMode = restored.viewMode;
+    if (restored.terminalShell) state.terminalShell = restored.terminalShell;
+    if (restored.terminalWidthMode) state.terminalWidthMode = restored.terminalWidthMode;
+    if (restored.pngScale) state.pngScale = restored.pngScale;
 
-  // Load default Portrait Pro preset + Studio Portrait sample
-  applyPreset("portrait-pro", false);
+    if (restored.activePresetId && findPresetById(restored.activePresetId)) {
+      state.activePresetId = restored.activePresetId;
+    } else {
+      state.activePresetId = null;
+    }
+  } else {
+    applyPreset("portrait-pro", false, false);
+  }
+
+  syncControlsFromState();
+  syncViewModeUI();
+  syncTerminalShellUI();
+  syncTerminalWidthUI();
+  syncPngScaleUI();
+  syncTransformUI();
+  updateActivePresetHighlight();
+
   loadSample("portrait", true);
+
+  // Flush any pending debounced workspace save before page unload
+  window.addEventListener("pagehide", () => {
+    persistWorkspace.flush();
+    videoController.destroy();
+  });
 
   // Re-render crisply once JetBrains Mono finishes loading
   if (document.fonts && document.fonts.ready) {
@@ -166,7 +273,7 @@ function init() {
   }
 }
 
-/* ==================== Sample Gallery & Image Loading ==================== */
+/* ==================== Sample Gallery, Transforms & Media Loading ==================== */
 
 function buildSampleGallery() {
   el.sampleGrid.innerHTML = "";
@@ -203,7 +310,13 @@ function loadSample(sampleId, shouldFit = false) {
   const canvas = sampleCanvases.get(sampleId);
   if (!sample || !canvas) return;
 
+  if (state.mediaActive) {
+    videoController.stop();
+  }
+  imageLoadToken.cancel();
+
   state.sourceId = sampleId;
+  resetSourceTransform(false);
   setSourceMedia(canvas, sample.name, shouldFit);
 
   for (const node of el.sampleGrid.querySelectorAll(".sample-card")) {
@@ -211,144 +324,276 @@ function loadSample(sampleId, shouldFit = false) {
   }
 }
 
-function setSourceMedia(source, name, shouldFit = true) {
-  state.sourceCanvas = source;
-  state.sourceName = name;
-  state.sourcePixels = extractSourcePixels(source, 2048);
+function isIdentityTransform(t) {
+  const rot = ((t.rotateDeg % 360) + 360) % 360;
+  return rot === 0 && !t.flipH && !t.flipV && (!t.cropAspect || t.cropAspect === "original");
+}
 
-  // Update left rail thumbnail
+function resetSourceTransform(rerender = false) {
+  state.sourceTransform = { ...DEFAULT_TRANSFORM };
+  syncTransformUI();
+  if (rerender && state.rawSource) {
+    applyCurrentTransform({ shouldFit: true });
+  }
+}
+
+function syncTransformUI() {
+  const t = state.sourceTransform;
+  el.transformFlipH.setAttribute("aria-pressed", String(Boolean(t.flipH)));
+  el.transformFlipV.setAttribute("aria-pressed", String(Boolean(t.flipV)));
+  el.transformCrop.value = t.cropAspect || "original";
+}
+
+function updateSourceThumbAndMeta(source, name, natW, natH) {
   const tCtx = el.sourceThumb.getContext("2d");
   tCtx.clearRect(0, 0, 64, 64);
-  const sw = source.naturalWidth || source.width;
-  const sh = source.naturalHeight || source.height;
+  const sw = source.videoWidth || source.naturalWidth || source.width || 1;
+  const sh = source.videoHeight || source.naturalHeight || source.height || 1;
   const coverScale = Math.max(64 / sw, 64 / sh);
   const dw = sw * coverScale;
   const dh = sh * coverScale;
   tCtx.drawImage(source, (64 - dw) / 2, (64 - dh) / 2, dw, dh);
 
   el.sourceFilename.textContent = name;
-  el.sourceDims.textContent = `${state.sourcePixels.naturalWidth} × ${state.sourcePixels.naturalHeight} px`;
+  el.sourceDims.textContent = `${natW} × ${natH} px`;
   el.docName.textContent = name;
   el.artboardLabel.textContent = name;
+}
+
+function applyCurrentTransform({ shouldFit = false, maxDim = 2048, skipThumb = false } = {}) {
+  if (!state.rawSource) return;
+
+  const transformed = isIdentityTransform(state.sourceTransform)
+    ? state.rawSource
+    : applySourceTransform(state.rawSource, state.sourceTransform);
+
+  state.sourceCanvas = transformed;
+  state.sourcePixels = extractSourcePixels(transformed, maxDim);
+
+  if (!skipThumb) {
+    updateSourceThumbAndMeta(
+      transformed,
+      state.sourceName,
+      state.sourcePixels.naturalWidth,
+      state.sourcePixels.naturalHeight
+    );
+  }
 
   renderNow();
   if (shouldFit) fitViewport();
 }
 
-let heicDecoderPromise = null;
-
-function isHeicByNameOrType(file) {
-  const type = (file.type || "").toLowerCase();
-  const name = (file.name || "").toLowerCase();
-  return (
-    type === "image/heic" ||
-    type === "image/heif" ||
-    type === "image/heic-sequence" ||
-    type === "image/heif-sequence" ||
-    /\.(heic|heif)$/i.test(name)
-  );
+function setSourceMedia(source, name, shouldFit = true) {
+  state.rawSource = source;
+  state.sourceName = name;
+  applyCurrentTransform({ shouldFit });
 }
 
-async function hasHeicMagicBytes(file) {
-  try {
-    const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
-    if (head.length < 12) return false;
-    const ftyp = String.fromCharCode(head[4], head[5], head[6], head[7]);
-    if (ftyp !== "ftyp") return false;
-    const brand = String.fromCharCode(head[8], head[9], head[10], head[11]).toLowerCase();
-    return ["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1"].includes(brand);
-  } catch {
-    return false;
-  }
-}
+function bindTransformControls() {
+  el.transformRotCcw.addEventListener("click", () => {
+    state.sourceTransform.rotateDeg = (state.sourceTransform.rotateDeg + 270) % 360;
+    syncTransformUI();
+    applyCurrentTransform({ shouldFit: true });
+  });
 
-function decodeBlobToImage(blob) {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(blob);
-    const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve(img);
-    };
-    img.onerror = (err) => {
-      URL.revokeObjectURL(url);
-      reject(err);
-    };
-    img.src = url;
+  el.transformRotCw.addEventListener("click", () => {
+    state.sourceTransform.rotateDeg = (state.sourceTransform.rotateDeg + 90) % 360;
+    syncTransformUI();
+    applyCurrentTransform({ shouldFit: true });
+  });
+
+  el.transformFlipH.addEventListener("click", () => {
+    state.sourceTransform.flipH = !state.sourceTransform.flipH;
+    syncTransformUI();
+    applyCurrentTransform({ shouldFit: false });
+  });
+
+  el.transformFlipV.addEventListener("click", () => {
+    state.sourceTransform.flipV = !state.sourceTransform.flipV;
+    syncTransformUI();
+    applyCurrentTransform({ shouldFit: false });
+  });
+
+  el.transformCrop.addEventListener("change", (e) => {
+    state.sourceTransform.cropAspect = e.target.value;
+    syncTransformUI();
+    applyCurrentTransform({ shouldFit: true });
   });
 }
 
-async function loadHeicDecoder() {
-  if (!heicDecoderPromise) {
-    heicDecoderPromise = import("https://cdn.jsdelivr.net/npm/heic-to@1/+esm").catch((err) => {
-      heicDecoderPromise = null;
-      throw err;
-    });
-  }
-  return heicDecoderPromise;
+function snapshotVideoElement(videoEl) {
+  const w = videoEl?.videoWidth || 0;
+  const h = videoEl?.videoHeight || 0;
+  if (w < 1 || h < 1) return null;
+  const snap = document.createElement("canvas");
+  snap.width = w;
+  snap.height = h;
+  const ctx = snap.getContext("2d");
+  if (ctx) ctx.drawImage(videoEl, 0, 0, w, h);
+  return snap;
 }
 
-async function loadImageFile(file) {
-  if (!file) return;
-  const heicDetected = isHeicByNameOrType(file) || (await hasHeicMagicBytes(file));
-  const isStandardImage = (file.type || "").startsWith("image/");
+function handleLiveVideoFrame(videoEl, meta) {
+  if (!videoEl || videoEl.videoWidth < 1 || videoEl.videoHeight < 1) return;
+  state.rawSource = videoEl;
+  if (meta?.label) state.sourceName = meta.label;
 
-  if (!isStandardImage && !heicDetected) {
-    showToast("Unsupported file — drop PNG, JPG, WebP, GIF, or HEIC");
-    return;
+  state.videoFrameCounter++;
+  const shouldFit = state.needsVideoFit;
+  state.needsVideoFit = false;
+  const skipThumb = !shouldFit && state.videoFrameCounter % 6 !== 0;
+
+  applyCurrentTransform({ shouldFit, maxDim: 1024, skipThumb });
+}
+
+function handleVideoStateChange(vState) {
+  state.mediaActive = Boolean(vState.active);
+  state.mediaMode = vState.mode || "idle";
+  state.mediaPlaying = Boolean(vState.playing);
+
+  el.hudMediaControls.classList.toggle("is-hidden", !state.mediaActive);
+  el.hudMediaPlayLabel.textContent = state.mediaPlaying ? "Pause" : "Play";
+  el.hudMediaPlayBtn.classList.toggle("is-active", state.mediaPlaying);
+  el.webcamToggleBtn.setAttribute(
+    "aria-pressed",
+    String(state.mediaActive && state.mediaMode === "webcam")
+  );
+}
+
+function freezeCurrentVideoFrame() {
+  const videoEl = videoController.getVideoElement();
+  const snap = snapshotVideoElement(videoEl);
+  if (snap) {
+    state.rawSource = snap;
+    applyCurrentTransform({ shouldFit: false });
   }
+}
 
-  const cleanName = (file.name || "Pasted image").replace(/\.[^.]+$/, "");
+function bindMediaControls() {
+  el.webcamToggleBtn.addEventListener("click", async () => {
+    if (state.mediaActive && state.mediaMode === "webcam") {
+      freezeCurrentVideoFrame();
+      videoController.stop();
+      showToast("Webcam stopped — frame frozen");
+      return;
+    }
 
-  const applyDecodedImage = (img) => {
+    imageLoadToken.cancel();
     state.sourceId = null;
     for (const node of el.sampleGrid.querySelectorAll(".sample-card")) {
       node.classList.remove("is-active");
     }
-    setSourceMedia(img, cleanName, true);
-    showToast(`Loaded "${cleanName}"`);
-  };
+    resetSourceTransform(false);
+    state.needsVideoFit = true;
+    state.videoFrameCounter = 0;
 
-  if (heicDetected) {
-    // Try native browser HEIC decode first (e.g. Safari on macOS/iOS)
     try {
-      const nativeImg = await decodeBlobToImage(file);
-      applyDecodedImage(nativeImg);
-      return;
-    } catch {
-      // Fall through to client-side libheif WASM decoder (Chrome/Edge/Firefox)
-    }
-
-    showToast("Decoding HEIC image…", 10000);
-    try {
-      const { heicTo } = await loadHeicDecoder();
-      const converted = await heicTo({
-        blob: file,
-        type: "image/jpeg",
-        quality: 0.94,
-      });
-      const decodedImg = await decodeBlobToImage(converted);
-      applyDecodedImage(decodedImg);
+      await videoController.startWebcam();
+      showToast("Live webcam active — click Pause to freeze any frame");
     } catch (err) {
-      console.error("HEIC decode failed:", err);
-      showToast("Could not decode HEIC file");
+      state.needsVideoFit = false;
+      const msg =
+        err?.name === "NotAllowedError"
+          ? "Webcam permission denied"
+          : "Webcam unavailable on this device";
+      showToast(msg);
+    }
+  });
+
+  el.hudMediaPlayBtn.addEventListener("click", async () => {
+    if (!state.mediaActive) return;
+    if (state.mediaPlaying) {
+      videoController.pause();
+      freezeCurrentVideoFrame();
+      showToast("Frame frozen — ready to export or copy");
+    } else {
+      try {
+        await videoController.play();
+      } catch {
+        showToast("Could not resume playback");
+      }
+    }
+  });
+
+  el.hudMediaStopBtn.addEventListener("click", () => {
+    if (!state.mediaActive) return;
+    freezeCurrentVideoFrame();
+    videoController.stop();
+    showToast("Live feed stopped — frame kept on canvas");
+  });
+}
+
+async function loadMediaFile(file) {
+  if (!file) return;
+
+  if (isVideoFile(file)) {
+    imageLoadToken.cancel();
+    state.sourceId = null;
+    for (const node of el.sampleGrid.querySelectorAll(".sample-card")) {
+      node.classList.remove("is-active");
+    }
+    resetSourceTransform(false);
+    state.needsVideoFit = true;
+    state.videoFrameCounter = 0;
+
+    try {
+      const info = await videoController.loadVideoFile(file);
+      showToast(`Playing "${info.label}" — Pause anytime to freeze`);
+    } catch {
+      state.needsVideoFit = false;
+      showToast("Could not load video file");
     }
     return;
   }
 
+  if (state.mediaActive) {
+    videoController.stop();
+  }
+
+  const token = imageLoadToken.next();
   try {
-    const img = await decodeBlobToImage(file);
-    applyDecodedImage(img);
-  } catch {
-    showToast("Could not decode image");
+    const res = await loadImageFromFile(file, {
+      token,
+      onStatus: (msg) => showToast(msg, 10000),
+    });
+    if (res.aborted) return;
+
+    state.sourceId = null;
+    for (const node of el.sampleGrid.querySelectorAll(".sample-card")) {
+      node.classList.remove("is-active");
+    }
+    resetSourceTransform(false);
+    setSourceMedia(res.image, res.name, true);
+    showToast(`Loaded "${res.name}"`);
+  } catch (err) {
+    if (err?.code === "UNSUPPORTED_TYPE") {
+      showToast("Unsupported file — drop PNG, JPG, WebP, GIF, HEIC, MP4, or WebM");
+    } else if (err?.code === "HEIC_DECODE_FAILED") {
+      showToast("Could not decode HEIC file");
+    } else {
+      showToast("Could not decode media file");
+    }
   }
 }
 
-/* ==================== Presets & Themes ==================== */
+/* ==================== Presets, Custom Saved Presets & Themes ==================== */
+
+function findPresetById(presetId) {
+  return (
+    state.customPresets.find((p) => p.id === presetId) ||
+    PRESETS.find((p) => p.id === presetId) ||
+    null
+  );
+}
 
 function buildPresetList() {
   el.presetList.innerHTML = "";
-  for (const preset of PRESETS) {
+  const allPresets = [...state.customPresets, ...PRESETS];
+
+  for (const preset of allPresets) {
+    const row = document.createElement("div");
+    row.className = preset.isCustom ? "preset-row is-custom" : "preset-row";
+
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "preset-item";
@@ -364,20 +609,99 @@ function buildPresetList() {
 
     btn.append(name, meta);
     btn.addEventListener("click", () => {
-      applyPreset(preset.id, true);
+      applyPreset(preset.id, true, true);
       showToast(`Applied ${preset.name}`);
     });
-    el.presetList.appendChild(btn);
+
+    row.appendChild(btn);
+
+    if (preset.isCustom) {
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "preset-delete-btn";
+      delBtn.title = `Delete "${preset.name}"`;
+      delBtn.setAttribute("aria-label", `Delete preset ${preset.name}`);
+      delBtn.textContent = "×";
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.customPresets = deleteCustomPreset(preset.id, DEFAULT_SETTINGS);
+        if (state.activePresetId === preset.id) {
+          state.activePresetId = null;
+          persistWorkspace();
+        }
+        buildPresetList();
+        updateActivePresetHighlight();
+        showToast(`Deleted "${preset.name}"`);
+      });
+      row.appendChild(delBtn);
+    }
+
+    el.presetList.appendChild(row);
   }
 }
 
-function applyPreset(presetId, triggerRender = true) {
-  const preset = PRESETS.find((p) => p.id === presetId);
+function bindCustomPresetControls() {
+  const openForm = () => {
+    el.savePresetForm.classList.remove("is-hidden");
+    el.savePresetBtn.setAttribute("aria-expanded", "true");
+    el.presetNameInput.value = "";
+    el.presetNameInput.focus();
+  };
+
+  const closeForm = () => {
+    el.savePresetForm.classList.add("is-hidden");
+    el.savePresetBtn.setAttribute("aria-expanded", "false");
+    el.presetNameInput.value = "";
+  };
+
+  el.savePresetBtn.addEventListener("click", () => {
+    const isHidden = el.savePresetForm.classList.contains("is-hidden");
+    if (isHidden) openForm();
+    else closeForm();
+  });
+
+  el.savePresetCancel.addEventListener("click", closeForm);
+
+  el.savePresetForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const rawName = el.presetNameInput.value.trim();
+    if (!rawName) {
+      el.presetNameInput.focus();
+      showToast("Enter a preset name");
+      return;
+    }
+
+    const result = saveCustomPreset(
+      { name: rawName, settings: state.settings },
+      DEFAULT_SETTINGS
+    );
+    if (!result) return;
+
+    state.customPresets = result.presets;
+    state.activePresetId = result.preset.id;
+    buildPresetList();
+    updateActivePresetHighlight();
+    persistWorkspace.flush();
+    closeForm();
+    showToast(`Saved preset "${result.preset.name}"`);
+  });
+
+  el.presetNameInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeForm();
+    }
+  });
+}
+
+function applyPreset(presetId, triggerRender = true, shouldPersist = true) {
+  const preset = findPresetById(presetId);
   if (!preset) return;
   state.activePresetId = presetId;
-  Object.assign(state.settings, preset.patch);
+  state.settings = { ...DEFAULT_SETTINGS, ...preset.patch };
   syncControlsFromState();
   updateActivePresetHighlight();
+  if (shouldPersist) persistWorkspace();
   if (triggerRender && state.sourcePixels) {
     renderNow();
     fitViewport();
@@ -412,6 +736,7 @@ function buildThemeSwatches() {
       state.activePresetId = null;
       syncControlsFromState();
       updateActivePresetHighlight();
+      persistWorkspace();
       scheduleRender();
     });
     el.themeSwatches.appendChild(btn);
@@ -433,11 +758,29 @@ function renderNow() {
   if (!state.sourcePixels) return;
   const t0 = performance.now();
 
-  const frame = generateAsciiFrame(state.sourcePixels, state.settings);
+  const useFastPreview =
+    state.scrubPreviewActive && state.settings.columns > SCRUB_THRESHOLD_COLS;
+
+  const frame = useFastPreview
+    ? generateAsciiFrame(state.sourcePixels, state.settings, {
+        overrideColumns: SCRUB_PREVIEW_COLS,
+      })
+    : generateAsciiFrame(state.sourcePixels, state.settings);
+
   state.frame = frame;
 
+  // Keep canvas CSS dimensions steady during adaptive preview so artboard never jumps
+  const renderSettings = useFastPreview
+    ? {
+        ...state.settings,
+        fontSize:
+          state.settings.fontSize *
+          (state.settings.columns / Math.max(1, frame.cols)),
+      }
+    : state.settings;
+
   const padding = state.viewMode === "terminal" ? 20 : 24;
-  const layout = renderFrameToCanvas(el.asciiCanvas, frame, state.settings, {
+  const layout = renderFrameToCanvas(el.asciiCanvas, frame, renderSettings, {
     scale: Math.min(2, window.devicePixelRatio || 1),
     padding,
     transparentBg: false,
@@ -459,6 +802,7 @@ function renderNow() {
   updateTerminalCommandPreview();
   updatePngDimensionHint();
   updateCompareClip();
+  positionArtboardLabel();
 }
 
 function updatePngDimensionHint() {
@@ -510,16 +854,69 @@ function syncTerminalShellUI() {
   el.copyTerminalBtn.title = `Copy single-line TrueColor ${label} command`;
 }
 
+function syncTerminalWidthUI() {
+  for (const b of el.terminalWidthSeg.querySelectorAll(".mini-seg-btn")) {
+    b.classList.toggle("is-active", b.dataset.width === state.terminalWidthMode);
+  }
+}
+
+function syncPngScaleUI() {
+  for (const b of el.pngScaleSeg.querySelectorAll(".mini-seg-btn")) {
+    b.classList.toggle("is-active", parseInt(b.dataset.scale, 10) === state.pngScale);
+  }
+}
+
+function syncViewModeUI() {
+  el.shell.dataset.view = state.viewMode;
+  el.viewModeSwitch.dataset.active = state.viewMode;
+  for (const btn of el.viewModeSwitch.querySelectorAll(".segmented-btn")) {
+    const active = btn.dataset.view === state.viewMode;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", String(active));
+  }
+}
+
 function updateTerminalCommandPreview() {
   if (!state.frame) return;
   const slug = slugify(state.sourceName);
+  const cols = state.frame.cols;
+  const rows = state.frame.rows;
+  const useFit = state.terminalWidthMode === "fit" && cols > FIT_TERMINAL_COLS;
+  const dimLabel = useFit ? `Fit ${FIT_TERMINAL_COLS}c` : `${cols}×${rows}`;
+
   if (state.terminalShell === "bash") {
-    el.terminalCmdPreview.textContent = `echo 'H4sI...' | base64 -d | gunzip  # ${state.frame.cols}×${state.frame.rows} TrueColor (${slug})`;
+    el.terminalCmdPreview.textContent = `echo 'H4sI...' | base64 -d | gunzip  # ${dimLabel} (${slug})`;
   } else if (state.terminalShell === "ps") {
-    el.terminalCmdPreview.textContent = `[Console]::OutputEncoding=...FromBase64String('H4sI...')  # PowerShell 1-liner (${state.frame.cols}×${state.frame.rows})`;
+    el.terminalCmdPreview.textContent = `[Console]::Write(...)  # PowerShell 1-liner (${dimLabel})`;
   } else {
-    el.terminalCmdPreview.textContent = `cat ${slug}.txt  # Plain UTF-8 (${state.frame.cols}×${state.frame.rows})`;
+    el.terminalCmdPreview.textContent = `cat ${slug}.txt  # Plain UTF-8 (${dimLabel})`;
   }
+
+  // Show compact UHD zoom hint when Match UHD is active on wide canvases (> 140 cols)
+  if (state.terminalWidthMode === "match" && cols > 140) {
+    el.terminalUhdHint.textContent = `UHD ${cols}c · Ctrl+- in terminal`;
+    el.terminalUhdHint.classList.remove("is-hidden");
+  } else if (useFit) {
+    el.terminalUhdHint.textContent = `Auto-fit ${FIT_TERMINAL_COLS}c`;
+    el.terminalUhdHint.classList.remove("is-hidden");
+  } else {
+    el.terminalUhdHint.textContent = "";
+    el.terminalUhdHint.classList.add("is-hidden");
+  }
+}
+
+function getTerminalExportFrame() {
+  if (!state.frame) return null;
+  if (
+    state.terminalWidthMode === "fit" &&
+    state.frame.cols > FIT_TERMINAL_COLS &&
+    state.sourcePixels
+  ) {
+    return generateAsciiFrame(state.sourcePixels, state.settings, {
+      overrideColumns: FIT_TERMINAL_COLS,
+    });
+  }
+  return state.frame;
 }
 
 /* ==================== Controls Binding ==================== */
@@ -535,13 +932,17 @@ function syncControlsFromState() {
     const input = document.getElementById(`ctrl-${key}`);
     const out = document.getElementById(`val-${key}`);
     if (!input || !out) continue;
-    input.value = s[key];
-    out.textContent = spec.format(s[key]);
+    const val = s[key] ?? DEFAULT_SETTINGS[key];
+    input.value = val;
+    out.textContent = spec.format(val);
     updateSliderFill(input);
   }
 
   for (const pill of el.columnsQuickPills.querySelectorAll(".quick-pill")) {
-    pill.classList.toggle("is-active", parseInt(pill.dataset.cols, 10) === Math.round(s.columns));
+    pill.classList.toggle(
+      "is-active",
+      parseInt(pill.dataset.cols, 10) === Math.round(s.columns)
+    );
   }
 
   for (const btn of el.ditherModeSeg.querySelectorAll(".seg-cell")) {
@@ -555,8 +956,8 @@ function syncControlsFromState() {
   el.customColorsRow.classList.toggle("is-hidden", s.themeId !== "monochrome");
   el.ctrlCustomFg.value = s.customFg;
   el.ctrlCustomBg.value = s.customBg;
-  el.ctrlInvert.checked = s.invert;
-  el.ctrlColorBoost.checked = s.colorBoost;
+  el.ctrlInvert.checked = Boolean(s.invert);
+  el.ctrlColorBoost.checked = Boolean(s.colorBoost);
 }
 
 function updateSliderFill(input) {
@@ -587,6 +988,7 @@ function bindControls() {
     state.activePresetId = null;
     el.customCharsWrap.classList.toggle("is-hidden", e.target.value !== "custom");
     updateActivePresetHighlight();
+    persistWorkspace();
     scheduleRender();
   });
 
@@ -594,6 +996,7 @@ function bindControls() {
     state.settings.customChars = e.target.value;
     state.activePresetId = null;
     updateActivePresetHighlight();
+    persistWorkspace();
     scheduleRender();
   });
 
@@ -604,6 +1007,7 @@ function bindControls() {
       state.activePresetId = null;
       syncControlsFromState();
       updateActivePresetHighlight();
+      persistWorkspace();
       scheduleRender();
     });
   }
@@ -612,16 +1016,19 @@ function bindControls() {
   for (const pill of el.columnsQuickPills.querySelectorAll(".quick-pill")) {
     pill.addEventListener("click", () => {
       const cols = parseInt(pill.dataset.cols, 10);
+      clearTimeout(state.scrubSettleTimer);
+      state.scrubPreviewActive = false;
       state.settings.columns = cols;
       state.activePresetId = null;
       syncControlsFromState();
       updateActivePresetHighlight();
+      persistWorkspace();
       renderNow();
       fitViewport();
     });
   }
 
-  // Sliders (live 60fps updates + double-click to reset single parameter)
+  // Sliders (adaptive 60fps preview above 160 cols + instant full HD settle on change / 120ms debounce)
   for (const key of Object.keys(SLIDER_SPECS)) {
     const input = document.getElementById(`ctrl-${key}`);
     const out = document.getElementById(`val-${key}`);
@@ -635,21 +1042,50 @@ function bindControls() {
       updateSliderFill(input);
       if (key === "columns") {
         for (const pill of el.columnsQuickPills.querySelectorAll(".quick-pill")) {
-          pill.classList.toggle("is-active", parseInt(pill.dataset.cols, 10) === Math.round(val));
+          pill.classList.toggle(
+            "is-active",
+            parseInt(pill.dataset.cols, 10) === Math.round(val)
+          );
         }
       }
       updateActivePresetHighlight();
-      scheduleRender();
+      persistWorkspace();
+
+      if (state.settings.columns > SCRUB_THRESHOLD_COLS) {
+        state.scrubPreviewActive = true;
+        scheduleRender();
+        clearTimeout(state.scrubSettleTimer);
+        state.scrubSettleTimer = setTimeout(() => {
+          state.scrubPreviewActive = false;
+          renderNow();
+        }, SCRUB_SETTLE_MS);
+      } else {
+        clearTimeout(state.scrubSettleTimer);
+        state.scrubPreviewActive = false;
+        scheduleRender();
+      }
+    });
+
+    input.addEventListener("change", () => {
+      clearTimeout(state.scrubSettleTimer);
+      if (state.scrubPreviewActive) {
+        state.scrubPreviewActive = false;
+        renderNow();
+      }
+      persistWorkspace();
     });
 
     const row = input.closest(".slider-row");
     const resetSingle = () => {
       const def = parseFloat(row.dataset.default);
+      clearTimeout(state.scrubSettleTimer);
+      state.scrubPreviewActive = false;
       state.settings[key] = def;
       input.value = def;
       out.textContent = SLIDER_SPECS[key].format(def);
       updateSliderFill(input);
-      scheduleRender();
+      persistWorkspace();
+      renderNow();
     };
     input.addEventListener("dblclick", resetSingle);
     row.querySelector(".control-label")?.addEventListener("dblclick", resetSingle);
@@ -660,26 +1096,30 @@ function bindControls() {
     state.settings.invert = e.target.checked;
     state.activePresetId = null;
     updateActivePresetHighlight();
+    persistWorkspace();
     scheduleRender();
   });
 
   el.ctrlColorBoost.addEventListener("change", (e) => {
     state.settings.colorBoost = e.target.checked;
+    persistWorkspace();
     scheduleRender();
   });
 
   el.ctrlCustomFg.addEventListener("input", (e) => {
     state.settings.customFg = e.target.value;
+    persistWorkspace();
     scheduleRender();
   });
 
   el.ctrlCustomBg.addEventListener("input", (e) => {
     state.settings.customBg = e.target.value;
+    persistWorkspace();
     scheduleRender();
   });
 
   el.resetAllBtn.addEventListener("click", () => {
-    applyPreset("portrait-pro", true);
+    applyPreset("portrait-pro", true, true);
     showToast("Reset to Portrait Pro defaults");
   });
 
@@ -687,12 +1127,22 @@ function bindControls() {
   el.copyPlainBtn.addEventListener("click", () => copyPlainText(el.copyPlainBtn));
   el.copyTerminalBtn.addEventListener("click", () => copyTerminalSnippet(el.copyTerminalBtn));
 
-  // Terminal footer shell selector & copy
+  // Terminal dock shell selector, width mode selector & copy
   for (const btn of el.terminalShellSeg.querySelectorAll(".mini-seg-btn")) {
     btn.addEventListener("click", () => {
       state.terminalShell = btn.dataset.shell;
       syncTerminalShellUI();
       updateTerminalCommandPreview();
+      persistWorkspace();
+    });
+  }
+
+  for (const btn of el.terminalWidthSeg.querySelectorAll(".mini-seg-btn")) {
+    btn.addEventListener("click", () => {
+      state.terminalWidthMode = btn.dataset.width;
+      syncTerminalWidthUI();
+      updateTerminalCommandPreview();
+      persistWorkspace();
     });
   }
 
@@ -719,10 +1169,9 @@ function bindControls() {
   for (const btn of el.pngScaleSeg.querySelectorAll(".mini-seg-btn")) {
     btn.addEventListener("click", () => {
       state.pngScale = parseInt(btn.dataset.scale, 10);
-      for (const b of el.pngScaleSeg.querySelectorAll(".mini-seg-btn")) {
-        b.classList.toggle("is-active", b === btn);
-      }
+      syncPngScaleUI();
       updatePngDimensionHint();
+      persistWorkspace();
     });
   }
 
@@ -737,30 +1186,53 @@ function bindControls() {
       title: slugify(state.sourceName),
     });
     if (blob) {
-      triggerDownload(blob, `${slugify(state.sourceName)}-glyphlab-${state.pngScale}x.png`, "image/png");
+      triggerDownload(
+        blob,
+        `${slugify(state.sourceName)}-glyphlab-${state.pngScale}x.png`,
+        "image/png"
+      );
       showToast(`Exported ${state.pngScale}x PNG`);
     }
     closeExportPopover();
   });
 
-  el.exportBashBtn.addEventListener("click", async () => {
+  el.exportSvgBtn.addEventListener("click", () => {
     if (!state.frame) return;
-    await writeClipboard(await frameToBashCommand(state.frame));
-    showToast("Copied Bash / Zsh 1-line TrueColor command");
+    const svg = frameToSvg(state.frame, state.settings, {
+      transparentBg: el.exportTransparentChk.checked,
+      padding: 24,
+      title: state.sourceName,
+    });
+    triggerDownload(
+      svg,
+      `${slugify(state.sourceName)}-glyphlab.svg`,
+      "image/svg+xml;charset=utf-8"
+    );
+    showToast("Exported SVG vector");
+    closeExportPopover();
+  });
+
+  el.exportBashBtn.addEventListener("click", async () => {
+    const targetFrame = getTerminalExportFrame();
+    if (!targetFrame) return;
+    await writeClipboard(await frameToBashCommand(targetFrame));
+    showToast(`Copied Bash / Zsh command (${targetFrame.cols}×${targetFrame.rows})`);
     closeExportPopover();
   });
 
   el.exportPsBtn.addEventListener("click", async () => {
-    if (!state.frame) return;
-    await writeClipboard(await frameToPowerShellCommand(state.frame));
-    showToast("Copied PowerShell 1-line TrueColor command");
+    const targetFrame = getTerminalExportFrame();
+    if (!targetFrame) return;
+    await writeClipboard(await frameToPowerShellCommand(targetFrame));
+    showToast(`Copied PowerShell command (${targetFrame.cols}×${targetFrame.rows})`);
     closeExportPopover();
   });
 
   el.exportAnsBtn.addEventListener("click", () => {
-    if (!state.frame) return;
+    const targetFrame = getTerminalExportFrame();
+    if (!targetFrame) return;
     triggerDownload(
-      frameToAnsi(state.frame, "\x1b") + "\n",
+      frameToAnsi(targetFrame, "\x1b") + "\n",
       `${slugify(state.sourceName)}.ans`,
       "text/plain;charset=utf-8"
     );
@@ -801,16 +1273,11 @@ function setRailCollapsed(side, collapsed) {
 
 function setViewMode(mode) {
   state.viewMode = mode;
-  el.shell.dataset.view = mode;
-  el.viewModeSwitch.dataset.active = mode;
-  for (const btn of el.viewModeSwitch.querySelectorAll(".segmented-btn")) {
-    const active = btn.dataset.view === mode;
-    btn.classList.toggle("is-active", active);
-    btn.setAttribute("aria-selected", String(active));
-  }
+  syncViewModeUI();
   if (mode === "terminal") {
     el.exportFrameChk.checked = true;
   }
+  persistWorkspace();
   renderNow();
   fitViewport();
 }
@@ -858,19 +1325,24 @@ async function copyPlainText(btn) {
 }
 
 async function copyTerminalSnippet(btn) {
-  if (!state.frame) return;
+  const targetFrame = getTerminalExportFrame();
+  if (!targetFrame) return;
+
   let text = "";
   let msg = "";
+  const dims = `${targetFrame.cols}×${targetFrame.rows}`;
+
   if (state.terminalShell === "ps") {
-    text = await frameToPowerShellCommand(state.frame);
-    msg = "Copied PowerShell 1-line TrueColor command — paste & press Enter";
+    text = await frameToPowerShellCommand(targetFrame);
+    msg = `Copied PowerShell 1-line command (${dims}) — paste & press Enter`;
   } else if (state.terminalShell === "plain") {
-    text = frameToPlainText(state.frame);
-    msg = "Copied plain ASCII text";
+    text = frameToPlainText(targetFrame);
+    msg = `Copied plain ASCII text (${dims})`;
   } else {
-    text = await frameToBashCommand(state.frame);
-    msg = "Copied Bash / Zsh 1-line TrueColor command — paste & press Enter";
+    text = await frameToBashCommand(targetFrame);
+    msg = `Copied Bash / Zsh 1-line command (${dims}) — paste & press Enter`;
   }
+
   await writeClipboard(text);
   flashCopiedButton(btn, "Copied");
   showToast(msg);
@@ -890,9 +1362,18 @@ function flashCopiedButton(btn, copiedText) {
 
 /* ==================== Direct-Manipulation Viewport (Pan, Zoom, Compare, Peek) ==================== */
 
+function positionArtboardLabel() {
+  if (!el.artboardLabelRow) return;
+  const artW = (el.artboard.offsetWidth || state.artLayout.cssW) * state.zoom;
+  const labelY = state.panY - 24;
+  el.artboardLabelRow.style.transform = `translate3d(${state.panX.toFixed(1)}px, ${labelY.toFixed(1)}px, 0)`;
+  el.artboardLabelRow.style.width = `${Math.max(148, artW).toFixed(1)}px`;
+}
+
 function applyStageTransform() {
   el.stageTransform.style.transform = `translate3d(${state.panX.toFixed(1)}px, ${state.panY.toFixed(1)}px, 0) scale(${state.zoom.toFixed(4)})`;
   el.hudZoomReset.textContent = `${Math.round(state.zoom * 100)}%`;
+  positionArtboardLabel();
 }
 
 function fitViewport() {
@@ -900,16 +1381,17 @@ function fitViewport() {
   if (rect.width < 10 || rect.height < 10) return;
 
   const boardW = el.artboard.offsetWidth || state.artLayout.cssW;
-  const boardH = (el.artboard.offsetHeight || state.artLayout.cssH) + 28; // include Figma frame label
+  const boardH = el.artboard.offsetHeight || state.artLayout.cssH;
 
-  const padX = 56;
-  const padY = 94;
+  const padX = 48;
+  const padTop = 44; // room for zoom-independent Figma frame label
+  const padBottom = state.viewMode === "terminal" ? 116 : 74; // room for dock + HUD
   const availW = Math.max(120, rect.width - padX * 2);
-  const availH = Math.max(120, rect.height - padY * 2);
+  const availH = Math.max(120, rect.height - padTop - padBottom);
 
   state.zoom = Math.min(1.35, Math.max(0.06, Math.min(availW / boardW, availH / boardH)));
   state.panX = (rect.width - boardW * state.zoom) / 2;
-  state.panY = (rect.height - boardH * state.zoom) / 2 - 14;
+  state.panY = padTop + (availH - boardH * state.zoom) / 2;
   applyStageTransform();
 }
 
@@ -937,7 +1419,12 @@ function bindViewportGestures() {
   let basePanY = 0;
 
   el.stage.addEventListener("pointerdown", (e) => {
-    if (e.target.closest(".stage-hud") || e.target.closest(".compare-divider") || e.target.closest(".terminal-footer")) {
+    if (
+      e.target.closest(".stage-hud") ||
+      e.target.closest(".stage-bottom-chrome") ||
+      e.target.closest(".terminal-dock") ||
+      e.target.closest(".compare-divider")
+    ) {
       return;
     }
     if (e.button !== 0 && e.button !== 1) return;
@@ -1004,9 +1491,9 @@ function bindViewportGestures() {
     state.zoom = 1;
     const rect = el.stage.getBoundingClientRect();
     const boardW = el.artboard.offsetWidth || state.artLayout.cssW;
-    const boardH = (el.artboard.offsetHeight || state.artLayout.cssH) + 28;
+    const boardH = el.artboard.offsetHeight || state.artLayout.cssH;
     state.panX = (rect.width - boardW) / 2;
-    state.panY = (rect.height - boardH) / 2 - 10;
+    state.panY = (rect.height - boardH) / 2;
     applyStageTransform();
   });
   el.hudFitBtn.addEventListener("click", fitViewport);
@@ -1065,7 +1552,7 @@ function bindFileAndPaste() {
 
   el.fileInput.addEventListener("change", (e) => {
     const file = e.target.files?.[0];
-    if (file) loadImageFile(file);
+    if (file) loadMediaFile(file);
     el.fileInput.value = "";
   });
 
@@ -1094,7 +1581,7 @@ function bindFileAndPaste() {
     el.dropOverlay.classList.remove("is-visible");
     el.dropOverlay.setAttribute("aria-hidden", "true");
     const file = e.dataTransfer?.files?.[0];
-    if (file) loadImageFile(file);
+    if (file) loadMediaFile(file);
   });
 
   // Clipboard image paste (Ctrl+V / Cmd+V)
@@ -1105,9 +1592,14 @@ function bindFileAndPaste() {
     for (const item of items) {
       if (item.kind === "file") {
         const file = item.getAsFile();
-        if (file && ((file.type || "").startsWith("image/") || isHeicByNameOrType(file))) {
+        if (
+          file &&
+          ((file.type || "").startsWith("image/") ||
+            isHeicByNameOrType(file) ||
+            isVideoFile(file))
+        ) {
           e.preventDefault();
-          loadImageFile(file);
+          loadMediaFile(file);
           return;
         }
       }
@@ -1121,6 +1613,10 @@ function bindKeyboardShortcuts() {
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closeExportPopover();
+      if (!el.savePresetForm.classList.contains("is-hidden")) {
+        el.savePresetForm.classList.add("is-hidden");
+        el.savePresetBtn.setAttribute("aria-expanded", "false");
+      }
       return;
     }
     if (isTypingTarget(e.target)) return;
@@ -1182,10 +1678,12 @@ function showToast(message, durationMs = 2000) {
 }
 
 function slugify(str) {
-  return (str || "glyphlab")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "") || "glyphlab";
+  return (
+    (str || "glyphlab")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "glyphlab"
+  );
 }
 
 init();
