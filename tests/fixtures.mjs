@@ -1,0 +1,557 @@
+// GlyphLab Automated Node + PowerShell 7 / 5.1 Fixture & Exporter Verification Suite
+// Runs directly in pure Node.js (zero DOM shims) and executes generated commands
+// live in both `pwsh` (PowerShell 7+) and `powershell` (Windows PowerShell 5.1).
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import zlib from "node:zlib";
+import { CHARSETS, DEFAULT_SETTINGS, PRESETS } from "../src/presets.js";
+import { generateAsciiFrame } from "../src/engine.js";
+import {
+  frameToAnsi,
+  frameToBashCommand,
+  frameToHtml,
+  frameToPlainText,
+  frameToPowerShellCommand,
+  frameToSvg,
+} from "../src/exporters.js";
+
+let passed = 0;
+let failed = 0;
+const failures = [];
+
+async function test(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`  PASS  ${name}`);
+  } catch (err) {
+    failed++;
+    failures.push({ name, err });
+    console.error(`  FAIL  ${name}`);
+    console.error(`        ${err?.stack || err}`);
+  }
+}
+
+/**
+ * Helper to create a synthetic source pixel buffer matching extractSourcePixels() shape.
+ */
+function makeSrc(width, height, fillFn) {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = (y * width + x) * 4;
+      const [r, g, b, a = 255] = fillFn(x, y, width, height);
+      data[idx] = r;
+      data[idx + 1] = g;
+      data[idx + 2] = b;
+      data[idx + 3] = a;
+    }
+  }
+  return {
+    data,
+    width,
+    height,
+    naturalWidth: width,
+    naturalHeight: height,
+  };
+}
+
+function makeSettings(patch = {}) {
+  return { ...DEFAULT_SETTINGS, ...patch };
+}
+
+function stripAnsi(str) {
+  // Strip CSI SGR escape sequences
+  return str.replace(/\x1b\[[0-9;]*m/g, "");
+}
+
+function assertValidFrameStructure(frame, label) {
+  assert.ok(frame && typeof frame === "object", `${label}: frame must be an object`);
+  assert.ok(Number.isFinite(frame.cols) && frame.cols >= 1, `${label}: finite cols >= 1, got ${frame.cols}`);
+  assert.ok(Number.isFinite(frame.rows) && frame.rows >= 1, `${label}: finite rows >= 1, got ${frame.rows}`);
+  assert.ok(frame.rows <= 420, `${label}: rows should be clamped <= 420, got ${frame.rows}`);
+
+  if (frame.isHalfBlock) {
+    const subLen = frame.cols * frame.rows * 2;
+    assert.equal(frame.topR.length, subLen, `${label}: topR length`);
+    assert.equal(frame.topG.length, subLen, `${label}: topG length`);
+    assert.equal(frame.topB.length, subLen, `${label}: topB length`);
+    if (frame.topA) {
+      assert.equal(frame.topA.length, subLen, `${label}: topA length`);
+    }
+  } else {
+    const len = frame.cols * frame.rows;
+    assert.equal(frame.chars.length, len, `${label}: chars length`);
+    assert.equal(frame.fgR.length, len, `${label}: fgR length`);
+    assert.equal(frame.fgG.length, len, `${label}: fgG length`);
+    assert.equal(frame.fgB.length, len, `${label}: fgB length`);
+    if (frame.alphaMask) {
+      assert.equal(frame.alphaMask.length, len, `${label}: alphaMask length`);
+    }
+    for (let i = 0; i < len; i++) {
+      assert.equal(typeof frame.chars[i], "string", `${label}: char[${i}] must be string`);
+      assert.ok(frame.chars[i].length >= 1, `${label}: char[${i}] non-empty`);
+      assert.ok(!Number.isNaN(frame.fgR[i]), `${label}: fgR[${i}] not NaN`);
+    }
+  }
+}
+
+function runShell(exe, psCmd) {
+  const res = spawnSync(exe, ["-NoProfile", "-NonInteractive", "-Command", psCmd], {
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (res.error) {
+    throw new Error(`Failed to spawn ${exe}: ${res.error.message}`);
+  }
+  return res;
+}
+
+function assertValidSvg(svg, label) {
+  assert.equal(typeof svg, "string", `${label}: SVG must be string`);
+  assert.ok(svg.trim().startsWith("<svg"), `${label}: starts with <svg`);
+  assert.ok(svg.includes('xmlns="http://www.w3.org/2000/svg"'), `${label}: xmlns present`);
+  assert.ok(svg.trim().endsWith("</svg>"), `${label}: ends with </svg>`);
+
+  const vbMatch = svg.match(/viewBox="([^"]+)"/);
+  assert.ok(vbMatch, `${label}: viewBox attribute present`);
+  const nums = vbMatch[1].trim().split(/\s+/).map(Number);
+  assert.equal(nums.length, 4, `${label}: viewBox has 4 numbers`);
+  assert.ok(nums.every(Number.isFinite), `${label}: viewBox numbers finite`);
+  assert.ok(nums[2] > 0 && nums[3] > 0, `${label}: viewBox width & height > 0`);
+
+  // Verify no unescaped raw & inside XML (every & must be part of a valid XML entity)
+  const badAmp = svg.match(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g);
+  assert.equal(badAmp, null, `${label}: found unescaped '&' in SVG: ${JSON.stringify(badAmp)}`);
+
+  // Basic balanced tag check for <svg>, <text>, <tspan>
+  const openText = (svg.match(/<text\b/g) || []).length;
+  const closeText = (svg.match(/<\/text>/g) || []).length;
+  assert.equal(openText, closeText, `${label}: balanced <text> tags`);
+  const openTspan = (svg.match(/<tspan\b/g) || []).length;
+  const closeTspan = (svg.match(/<\/tspan>/g) || []).length;
+  assert.equal(openTspan, closeTspan, `${label}: balanced <tspan> tags`);
+}
+
+// ============================================================================
+// 1. SYNTHETIC EDGE-CASE FIXTURES
+// ============================================================================
+console.log("\n[1] Synthetic Edge-Case Fixtures");
+
+await test("1x1 single pixel image (all modes)", () => {
+  const src1x1 = makeSrc(1, 1, () => [200, 120, 60, 255]);
+  for (const charsetId of ["classic", "smooth", "halfblock", "braille", "custom"]) {
+    const frame = generateAsciiFrame(src1x1, makeSettings({ charsetId, columns: 40 }));
+    assertValidFrameStructure(frame, `1x1:${charsetId}`);
+  }
+});
+
+await test("Pure black & pure white images", () => {
+  const blackSrc = makeSrc(64, 64, () => [0, 0, 0, 255]);
+  const whiteSrc = makeSrc(64, 64, () => [255, 255, 255, 255]);
+
+  // Dark theme: pure black should produce spaces, pure white should produce heavy ink
+  const blackDark = generateAsciiFrame(blackSrc, makeSettings({ charsetId: "classic", themeId: "truecolor", columns: 40, ditherMode: "none" }));
+  const whiteDark = generateAsciiFrame(whiteSrc, makeSettings({ charsetId: "classic", themeId: "truecolor", columns: 40, ditherMode: "none" }));
+  assertValidFrameStructure(blackDark, "blackDark");
+  assertValidFrameStructure(whiteDark, "whiteDark");
+  assert.ok(blackDark.chars.every((c) => c === " "), "Pure black on dark theme should be all spaces");
+  assert.ok(whiteDark.chars.every((c) => c !== " "), "Pure white on dark theme should be all non-space ink");
+
+  // Braille pure black -> U+2800 (empty), pure white -> U+28FF (full 8 dots)
+  const blackBraille = generateAsciiFrame(blackSrc, makeSettings({ charsetId: "braille", themeId: "truecolor", columns: 40, ditherMode: "none" }));
+  const whiteBraille = generateAsciiFrame(whiteSrc, makeSettings({ charsetId: "braille", themeId: "truecolor", columns: 40, ditherMode: "none" }));
+  assertValidFrameStructure(blackBraille, "blackBraille");
+  assertValidFrameStructure(whiteBraille, "whiteBraille");
+  assert.ok(blackBraille.chars.every((c) => c === "\u2800"), "Pure black in dark Braille should be U+2800");
+  assert.ok(whiteBraille.chars.every((c) => c === "\u28ff"), "Pure white in dark Braille should be U+28FF");
+});
+
+await test("Ultra-wide 20:1 panorama (2000x100) and ultra-tall 1:5 screenshot (200x1000)", () => {
+  const pano = makeSrc(2000, 100, (x, y, w) => [Math.round((x / w) * 255), 140, 200, 255]);
+  const tall = makeSrc(200, 1000, (x, y, _w, h) => [80, Math.round((y / h) * 255), 220, 255]);
+
+  for (const charsetId of ["smooth", "halfblock", "braille"]) {
+    const fPano = generateAsciiFrame(pano, makeSettings({ charsetId, columns: 240 }));
+    assertValidFrameStructure(fPano, `pano:${charsetId}`);
+    assert.ok(fPano.rows >= 1 && fPano.rows <= 40, `pano rows finite & reasonable, got ${fPano.rows}`);
+
+    const fTall = generateAsciiFrame(tall, makeSettings({ charsetId, columns: 480 }));
+    assertValidFrameStructure(fTall, `tall:${charsetId}`);
+    assert.ok(fTall.rows <= 420, `tall 480-col rows clamped <= 420, got ${fTall.rows}`);
+  }
+});
+
+await test("Transparent PNG alpha cutout (half a=0, half opaque) on Dark TrueColor, Editorial Paper, and Invert=true", () => {
+  // Left half: fully transparent a=0 (even with white RGB underneath to test alpha gating!)
+  // Right half: opaque mid-bright coral RGB(210, 95, 75, 255)
+  const cutout = makeSrc(120, 80, (x, _y, w) => {
+    if (x < w / 2) return [255, 255, 255, 0];
+    return [210, 95, 75, 255];
+  });
+
+  const combos = [
+    { name: "dark-truecolor", themeId: "truecolor", invert: false },
+    { name: "dark-truecolor-invert", themeId: "truecolor", invert: true },
+    { name: "editorial-paper", themeId: "paper", invert: false },
+    { name: "editorial-paper-invert", themeId: "paper", invert: true },
+  ];
+
+  // ASCII classic & smooth
+  for (const charsetId of ["classic", "smooth"]) {
+    for (const combo of combos) {
+      const f = generateAsciiFrame(
+        cutout,
+        makeSettings({
+          charsetId,
+          columns: 60,
+          themeId: combo.themeId,
+          invert: combo.invert,
+          edgeStrength: 60, // ensure Sobel does NOT draw strokes on transparent cells
+        })
+      );
+      assertValidFrameStructure(f, `cutout:${charsetId}:${combo.name}`);
+      assert.ok(f.alphaMask instanceof Uint8Array, `alphaMask missing for ${charsetId}:${combo.name}`);
+
+      // Check safely inside left transparent half (x in 0..cols/2 - 2)
+      const safeLeftEnd = Math.floor(f.cols / 2) - 2;
+      const safeRightStart = Math.ceil(f.cols / 2) + 2;
+      let rightNonSpace = 0;
+
+      for (let y = 0; y < f.rows; y++) {
+        for (let x = 0; x < safeLeftEnd; x++) {
+          const i = y * f.cols + x;
+          assert.equal(f.alphaMask[i], 0, `${charsetId}:${combo.name} transparent cell (${x},${y}) alphaMask must be 0`);
+          assert.equal(f.chars[i], " ", `${charsetId}:${combo.name} transparent cell (${x},${y}) MUST be space, got "${f.chars[i]}"`);
+        }
+        for (let x = safeRightStart; x < f.cols; x++) {
+          const i = y * f.cols + x;
+          assert.equal(f.alphaMask[i], 1, `${charsetId}:${combo.name} opaque cell (${x},${y}) alphaMask must be 1`);
+          if (f.chars[i] !== " ") rightNonSpace++;
+        }
+      }
+      assert.ok(rightNonSpace > 0, `${charsetId}:${combo.name} opaque half should contain visible ink`);
+    }
+  }
+
+  // Braille 2x4
+  for (const combo of combos) {
+    const f = generateAsciiFrame(
+      cutout,
+      makeSettings({
+        charsetId: "braille",
+        columns: 60,
+        themeId: combo.themeId,
+        invert: combo.invert,
+      })
+    );
+    assertValidFrameStructure(f, `cutout:braille:${combo.name}`);
+    assert.equal(f.isBraille, true, "Braille frame must set isBraille=true");
+    assert.ok(f.alphaMask instanceof Uint8Array, `Braille alphaMask missing for ${combo.name}`);
+
+    const safeLeftEnd = Math.floor(f.cols / 2) - 2;
+    const safeRightStart = Math.ceil(f.cols / 2) + 2;
+    let rightDots = 0;
+
+    for (let y = 0; y < f.rows; y++) {
+      for (let x = 0; x < safeLeftEnd; x++) {
+        const i = y * f.cols + x;
+        assert.equal(f.alphaMask[i], 0, `braille:${combo.name} transparent (${x},${y}) alphaMask=0`);
+        assert.equal(f.chars[i], "\u2800", `braille:${combo.name} transparent (${x},${y}) MUST be U+2800, got U+${f.chars[i].charCodeAt(0).toString(16)}`);
+      }
+      for (let x = safeRightStart; x < f.cols; x++) {
+        const i = y * f.cols + x;
+        if (f.chars[i] !== "\u2800") rightDots++;
+      }
+    }
+    assert.ok(rightDots > 0, `braille:${combo.name} opaque half should have active Braille dots`);
+  }
+
+  // Half-Block 2x
+  for (const combo of combos) {
+    const f = generateAsciiFrame(
+      cutout,
+      makeSettings({
+        charsetId: "halfblock",
+        columns: 60,
+        themeId: combo.themeId,
+        invert: combo.invert,
+      })
+    );
+    assertValidFrameStructure(f, `cutout:halfblock:${combo.name}`);
+    assert.ok(f.topA instanceof Uint8Array, `halfblock:${combo.name} must expose topA Uint8Array`);
+    const safeLeftEnd = Math.floor(f.cols / 2) - 2;
+    const safeRightStart = Math.ceil(f.cols / 2) + 2;
+    for (let sy = 0; sy < f.rows * 2; sy++) {
+      for (let x = 0; x < safeLeftEnd; x++) {
+        assert.ok(f.topA[sy * f.cols + x] < 20, `halfblock:${combo.name} transparent subpixel (${x},${sy}) topA < 20`);
+      }
+      for (let x = safeRightStart; x < f.cols; x++) {
+        assert.ok(f.topA[sy * f.cols + x] >= 200, `halfblock:${combo.name} opaque subpixel (${x},${sy}) topA >= 200`);
+      }
+    }
+  }
+});
+
+// ============================================================================
+// 2. MODE MATRIX & ENGINE FEATURES
+// ============================================================================
+console.log("\n[2] Mode Matrix, Braille, Sobel Edges, Preview Override, Presets");
+
+// Rich synthetic portrait/geometric test card
+const testCard = makeSrc(240, 180, (x, y, w, h) => {
+  const cx = x - w * 0.5;
+  const cy = y - h * 0.5;
+  const dist = Math.hypot(cx, cy);
+  if (Math.abs(x - w * 0.25) < 4) return [245, 245, 250, 255]; // vertical bright bar
+  if (Math.abs(y - h * 0.22) < 4) return [240, 210, 80, 255]; // horizontal bright bar
+  if (Math.abs(cx - cy) < 5 && dist < 70) return [80, 220, 255, 255]; // diagonal \ bar
+  if (dist < 42) {
+    const t = 1 - dist / 42;
+    return [Math.round(60 + t * 195), Math.round(90 + t * 140), Math.round(180 + t * 70), 255];
+  }
+  return [Math.round((x / w) * 90), Math.round((y / h) * 70), 40, 255];
+});
+
+await test("Mode matrix: Standard ASCII, Studio Smooth, Half-Block 2x, Braille 2x4, Custom charset", () => {
+  const fClassic = generateAsciiFrame(testCard, makeSettings({ charsetId: "classic", columns: 80 }));
+  assertValidFrameStructure(fClassic, "classic");
+  assert.equal(fClassic.isHalfBlock, false);
+  assert.equal(Boolean(fClassic.isBraille), false);
+
+  const fSmooth = generateAsciiFrame(testCard, makeSettings({ charsetId: "smooth", columns: 80 }));
+  assertValidFrameStructure(fSmooth, "smooth");
+  assert.ok(new Set(fSmooth.chars).size > 8, "Studio Smooth should use diverse glyphs");
+
+  const fHalf = generateAsciiFrame(testCard, makeSettings({ charsetId: "halfblock", columns: 80 }));
+  assertValidFrameStructure(fHalf, "halfblock");
+  assert.equal(fHalf.isHalfBlock, true);
+
+  const fBraille = generateAsciiFrame(testCard, makeSettings({ charsetId: "braille", columns: 80 }));
+  assertValidFrameStructure(fBraille, "braille");
+  assert.equal(fBraille.isBraille, true);
+  let nonEmptyBraille = 0;
+  for (const ch of fBraille.chars) {
+    const cp = ch.codePointAt(0);
+    assert.ok(cp >= 0x2800 && cp <= 0x28ff, `Braille char out of range: U+${cp.toString(16)}`);
+    if (cp > 0x2800) nonEmptyBraille++;
+  }
+  assert.ok(nonEmptyBraille > fBraille.chars.length * 0.2, "Braille frame should contain active dot patterns");
+
+  const customChars = " .:+*#";
+  const allowed = new Set(Array.from(customChars));
+  const fCustom = generateAsciiFrame(testCard, makeSettings({ charsetId: "custom", customChars, columns: 80 }));
+  assertValidFrameStructure(fCustom, "custom");
+  for (const ch of fCustom.chars) {
+    assert.ok(allowed.has(ch), `Custom charset emitted unexpected char: "${ch}"`);
+  }
+});
+
+await test("Directional Sobel edge strokes (edgeStrength=60)", () => {
+  // High-contrast white rectangle + diagonal triangle on pure black background
+  const edgeSrc = makeSrc(240, 180, (x, y) => {
+    const inRect = x >= 30 && x <= 110 && y >= 30 && y <= 140;
+    const inDiag = x >= 135 && x <= 215 && y >= 40 && y <= 140 && (x - 135) > (y - 40);
+    return inRect || inDiag ? [255, 255, 255, 255] : [0, 0, 0, 255];
+  });
+
+  // Use custom charset WITHOUT | _ / \ so any directional stroke MUST come from Sobel!
+  const baseSettings = makeSettings({
+    charsetId: "custom",
+    customChars: " .:+*#@",
+    columns: 90,
+    ditherMode: "none",
+    edgeStrength: 0,
+  });
+  const fNoEdge = generateAsciiFrame(edgeSrc, baseSettings);
+  const fEdge = generateAsciiFrame(edgeSrc, { ...baseSettings, edgeStrength: 60 });
+
+  assertValidFrameStructure(fEdge, "sobel60");
+  const edgeGlyphs = new Set(["|", "_", "/", "\\"]);
+  const noEdgeCount = fNoEdge.chars.filter((c) => edgeGlyphs.has(c)).length;
+  const edgeCounts = { "|": 0, _: 0, "/": 0, "\\": 0 };
+  for (const c of fEdge.chars) {
+    if (c in edgeCounts) edgeCounts[c]++;
+  }
+  const totalEdges = edgeCounts["|"] + edgeCounts._ + edgeCounts["/"] + edgeCounts["\\"];
+  assert.equal(noEdgeCount, 0, "edgeStrength=0 should emit zero directional edge strokes");
+  assert.ok(totalEdges >= 20, `edgeStrength=60 should emit directional edge strokes, got ${JSON.stringify(edgeCounts)}`);
+  assert.ok(edgeCounts["|"] > 0 && edgeCounts._ > 0, `Expected both vertical | and horizontal _ strokes, got ${JSON.stringify(edgeCounts)}`);
+});
+
+await test("Fast preview overrideColumns option & curated presets", () => {
+  const fPreview = generateAsciiFrame(testCard, makeSettings({ columns: 360 }), { overrideColumns: 140 });
+  assertValidFrameStructure(fPreview, "preview-140");
+  assert.equal(fPreview.cols, 140, "overrideColumns=140 must produce 140 columns");
+
+  assert.ok(CHARSETS.braille && CHARSETS.braille.isBraille, "CHARSETS.braille must exist with isBraille=true");
+  const presetIds = new Set(PRESETS.map((p) => p.id));
+  assert.ok(presetIds.has("terminal-uhd"), "PRESETS must include terminal-uhd");
+  assert.ok(presetIds.has("braille-hd"), "PRESETS must include braille-hd");
+  assert.ok("edgeStrength" in DEFAULT_SETTINGS, "DEFAULT_SETTINGS must include edgeStrength");
+});
+
+// ============================================================================
+// 3. EXPORTER VERIFICATION (SVG, BASH, POWERSHELL 7 + 5.1, COLOR-MERGE)
+// ============================================================================
+console.log("\n[3] Exporters (SVG, Bash, PowerShell 7 & 5.1, UHD Color-Merge)");
+
+await test("frameToSvg: valid XML/SVG, viewBox, escaping <>&\", non-empty tspan/rect across ASCII, Braille, Half-Block", () => {
+  // Custom charset containing XML-hostile characters < > & "
+  const hostileSettings = makeSettings({
+    charsetId: "custom",
+    customChars: ' .<>&"#@',
+    columns: 48,
+    ditherMode: "none",
+  });
+  const fAscii = generateAsciiFrame(testCard, hostileSettings);
+  const svgAscii = frameToSvg(fAscii, hostileSettings, {
+    transparentBg: false,
+    padding: 24,
+    title: 'Test <Art> & "Quotes"',
+  });
+  assertValidSvg(svgAscii, "svg:ascii-hostile");
+  assert.ok(svgAscii.includes("<tspan"), "ASCII SVG must contain <tspan> elements");
+  // Verify at least one escaped entity from the custom ramp or title
+  assert.ok(
+    svgAscii.includes("&lt;") || svgAscii.includes("&gt;") || svgAscii.includes("&amp;") || svgAscii.includes("&quot;"),
+    "SVG must properly XML-escape special characters"
+  );
+
+  // Braille SVG
+  const brailleSettings = makeSettings({ charsetId: "braille", columns: 48 });
+  const fBraille = generateAsciiFrame(testCard, brailleSettings);
+  const svgBraille = frameToSvg(fBraille, brailleSettings, { transparentBg: true });
+  assertValidSvg(svgBraille, "svg:braille");
+  assert.ok(svgBraille.includes("<tspan"), "Braille SVG must contain <tspan> elements");
+
+  // Half-Block SVG
+  const halfSettings = makeSettings({ charsetId: "halfblock", columns: 48 });
+  const fHalf = generateAsciiFrame(testCard, halfSettings);
+  const svgHalf = frameToSvg(fHalf, halfSettings, { transparentBg: false });
+  assertValidSvg(svgHalf, "svg:halfblock");
+  assert.ok(svgHalf.includes("<rect"), "Half-Block SVG must contain <rect> elements");
+  const rectCount = (svgHalf.match(/<rect\b/g) || []).length;
+  assert.ok(rectCount > 10, `Half-Block SVG should emit multiple <rect> cells, got ${rectCount}`);
+
+  // Also ensure frameToHtml & frameToPlainText work on Braille and Half-Block
+  const htmlBraille = frameToHtml(fBraille, brailleSettings, "Braille");
+  assert.ok(htmlBraille.includes("<!doctype html>"));
+  const plainBraille = frameToPlainText(fBraille);
+  assert.ok(plainBraille.length > 0);
+});
+
+await test("frameToBashCommand: single-line command, zero unescaped newlines, valid gzip+base64 round-trip", async () => {
+  for (const [label, patch] of [
+    ["ascii", { charsetId: "classic", columns: 64 }],
+    ["braille", { charsetId: "braille", columns: 64 }],
+    ["uhd-halfblock", { charsetId: "halfblock", columns: 240 }],
+  ]) {
+    const f = generateAsciiFrame(testCard, makeSettings(patch));
+    const bashCmd = await frameToBashCommand(f);
+    assert.equal(typeof bashCmd, "string", `${label}: bashCmd string`);
+    assert.ok(!bashCmd.includes("\n") && !bashCmd.includes("\r"), `${label}: bash command must be single-line`);
+    assert.ok(bashCmd.includes("base64 -d"), `${label}: bash command decodes base64`);
+
+    const m = bashCmd.match(/echo '([A-Za-z0-9+/=]+)'/);
+    assert.ok(m, `${label}: bash command contains clean base64 payload`);
+    const rawBuf = Buffer.from(m[1], "base64");
+    const decoded = bashCmd.includes("gunzip") ? zlib.gunzipSync(rawBuf).toString("utf8") : rawBuf.toString("utf8");
+    assert.ok(decoded.includes("\x1b["), `${label}: decoded ANSI contains escape sequences`);
+    assert.equal(decoded.trimEnd().split("\n").length, f.rows, `${label}: decoded line count equals frame.rows`);
+  }
+});
+
+await test("UHD ANSI color-merge optimization significantly reduces byte length on wide gradients", async () => {
+  // Smooth horizontal 24-bit color gradient ideal for color-merge testing
+  const gradientSrc = makeSrc(480, 120, (x, y, w, h) => [
+    Math.round((x / w) * 255),
+    Math.round((y / h) * 180 + 40),
+    Math.round(((w - x) / w) * 255),
+    255,
+  ]);
+
+  for (const charsetId of ["halfblock", "smooth"]) {
+    const f = generateAsciiFrame(gradientSrc, makeSettings({ charsetId, columns: 240, ditherMode: "none" }));
+    const rawNoMerge = frameToAnsi(f, "\x1b", { colorMergeDelta: 0 });
+    const merged8 = frameToAnsi(f, "\x1b", { colorMergeDelta: 8 });
+    const merged12 = frameToAnsi(f, "\x1b", { colorMergeDelta: 12 });
+
+    const d8Savings = 1 - merged8.length / rawNoMerge.length;
+    const d12Savings = 1 - merged12.length / rawNoMerge.length;
+
+    // Also verify auto color-merge in frameToBashCommand & frameToPowerShellCommand at 240 cols
+    const bashNoMerge = await frameToBashCommand(f, { colorMergeDelta: 0 });
+    const bashAuto = await frameToBashCommand(f);
+    const psNoMerge = await frameToPowerShellCommand(f, { colorMergeDelta: 0 });
+    const psAuto = await frameToPowerShellCommand(f);
+    const cmdSavings = 1 - bashAuto.length / bashNoMerge.length;
+
+    console.log(
+      `        [${charsetId} 240c] raw=${rawNoMerge.length}B, d8=${merged8.length}B (${(d8Savings * 100).toFixed(1)}% saved), d12=${merged12.length}B (${(d12Savings * 100).toFixed(1)}% saved), bashAuto=${bashAuto.length}B vs ${bashNoMerge.length}B (${(cmdSavings * 100).toFixed(1)}% saved)`
+    );
+
+    assert.ok(
+      merged8.length < rawNoMerge.length * 0.75,
+      `${charsetId}: colorMergeDelta=8 should cut ANSI size >25%, got ${(d8Savings * 100).toFixed(1)}%`
+    );
+    assert.ok(
+      merged12.length < rawNoMerge.length * 0.65,
+      `${charsetId}: colorMergeDelta=12 should cut ANSI size >35%, got ${(d12Savings * 100).toFixed(1)}%`
+    );
+    assert.ok(
+      bashAuto.length < bashNoMerge.length * 0.75 && psAuto.length < psNoMerge.length * 0.75,
+      `${charsetId}: auto UHD command should be >25% smaller than colorMergeDelta=0`
+    );
+    // Stripped text must remain identical!
+    assert.equal(stripAnsi(merged8), stripAnsi(rawNoMerge), `${charsetId}: stripped text must be identical after color-merge`);
+  }
+});
+
+await test("frameToPowerShellCommand live execution in BOTH PowerShell 7 (pwsh) and Windows PowerShell 5.1 (powershell)", async () => {
+  const cases = [
+    { name: "ASCII-64", src: testCard, patch: { charsetId: "classic", columns: 64 } },
+    { name: "Braille-80", src: testCard, patch: { charsetId: "braille", columns: 80 } },
+    { name: "HalfBlock-UHD-240", src: testCard, patch: { charsetId: "halfblock", columns: 240 } },
+    {
+      name: "HalfBlock-AlphaCutout",
+      src: makeSrc(80, 40, (x, _y, w) => (x < w / 2 ? [0, 0, 0, 0] : [220, 120, 60, 255])),
+      patch: { charsetId: "halfblock", columns: 40 },
+    },
+  ];
+
+  for (const tc of cases) {
+    const frame = generateAsciiFrame(tc.src, makeSettings(tc.patch));
+    const expectedAnsi = frameToAnsi(frame, "\x1b") + "\n";
+    const expectedStripped = stripAnsi(expectedAnsi);
+    const psCmd = await frameToPowerShellCommand(frame);
+
+    assert.ok(!psCmd.includes("\n") && !psCmd.includes("\r"), `${tc.name}: PS command must be single-line`);
+
+    for (const exe of ["pwsh", "powershell"]) {
+      const res = runShell(exe, psCmd);
+      assert.equal(res.status, 0, `${tc.name} in ${exe}: exit code ${res.status}, stderr: ${res.stderr}`);
+      assert.ok(res.stdout.includes("\x1b["), `${tc.name} in ${exe}: stdout must contain ANSI escape codes`);
+
+      // Normalize \r\n -> \n just in case Windows console translates newlines
+      const actualNormalized = res.stdout.replace(/\r\n/g, "\n");
+      const actualStripped = stripAnsi(actualNormalized);
+
+      assert.equal(
+        actualStripped,
+        expectedStripped,
+        `${tc.name} in ${exe}: stripped stdout text mismatch (expected len=${expectedStripped.length}, got len=${actualStripped.length})`
+      );
+    }
+  }
+});
+
+// ============================================================================
+// SUMMARY
+// ============================================================================
+console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
+if (failed > 0) {
+  process.exitCode = 1;
+}
