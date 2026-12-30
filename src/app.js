@@ -180,6 +180,9 @@ const el = {
   hudZoomReset: document.getElementById("hud-zoom-reset"),
   hudFitBtn: document.getElementById("hud-fit-btn"),
   renderTime: document.getElementById("render-time"),
+  resetGlyphsBtn: document.getElementById("reset-glyphs-btn"),
+  resetToneBtn: document.getElementById("reset-tone-btn"),
+  resetColorBtn: document.getElementById("reset-color-btn"),
   columnsQuickPills: document.getElementById("columns-quick-pills"),
   charsetSelect: document.getElementById("charset-select"),
   customCharsWrap: document.getElementById("custom-chars-wrap"),
@@ -1435,6 +1438,55 @@ function bindControls() {
   el.resetAllBtn.addEventListener("click", () => {
     applyPreset("portrait-pro", true, true);
     showToast("Reset to Portrait Pro defaults");
+  });
+
+  const resetInspectorSection = (keys, { shouldFit = false, toastMessage }) => {
+    clearTimeout(state.scrubSettleTimer);
+    state.scrubPreviewActive = false;
+    for (const key of keys) {
+      state.settings[key] = DEFAULT_SETTINGS[key];
+    }
+    state.activePresetId = null;
+    syncControlsFromState();
+    updateActivePresetHighlight();
+    persistWorkspace.flush();
+    if (state.sourcePixels) {
+      renderNow();
+      if (shouldFit) fitViewport();
+    }
+    showToast(toastMessage);
+  };
+
+  el.resetGlyphsBtn.addEventListener("click", () => {
+    resetInspectorSection(
+      ["charsetId", "customChars", "columns", "aspectRatio"],
+      { shouldFit: true, toastMessage: "Reset glyph settings" }
+    );
+  });
+
+  el.resetToneBtn.addEventListener("click", () => {
+    resetInspectorSection(
+      [
+        "ditherMode",
+        "ditherStrength",
+        "detailBoost",
+        "edgeStrength",
+        "contrast",
+        "brightness",
+        "gamma",
+        "saturation",
+        "blackFloor",
+        "invert",
+      ],
+      { shouldFit: false, toastMessage: "Reset tone & face settings" }
+    );
+  });
+
+  el.resetColorBtn.addEventListener("click", () => {
+    resetInspectorSection(
+      ["themeId", "customFg", "customBg", "fontSize", "lineHeight", "colorBoost"],
+      { shouldFit: true, toastMessage: "Reset color & typography" }
+    );
   });
 
   // Topbar copy buttons
